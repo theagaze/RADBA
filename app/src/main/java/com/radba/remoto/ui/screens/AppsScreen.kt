@@ -15,13 +15,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,15 +38,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.radba.remoto.MainViewModel
+import com.radba.remoto.R
 import com.radba.remoto.data.AppInfo
-import com.radba.remoto.ui.components.GlassButton
-import com.radba.remoto.ui.components.GlassCard
-import com.radba.remoto.ui.components.GlassSheet
-import com.radba.remoto.ui.theme.GlassColors
+import com.radba.remoto.ui.components.EmptyState
+import com.radba.remoto.ui.components.RadbaButton
+import com.radba.remoto.ui.components.RadbaButtonStyle
+import com.radba.remoto.ui.components.RadbaCard
+import com.radba.remoto.ui.components.RadbaSheet
+import com.radba.remoto.ui.components.SectionHeader
+import com.radba.remoto.ui.components.StatusChip
+import com.radba.remoto.ui.components.StatusKind
+import com.radba.remoto.ui.theme.LocalRadbaExtra
 import com.radba.remoto.util.palette
 
 private data class ConfirmOp(val app: AppInfo, val uninstall: Boolean)
@@ -71,55 +81,52 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
 
     LaunchedEffect(Unit) { viewModel.appsShown() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            GlassCard(
+            OutlinedTextField(
+                value = state.appsQuery,
+                onValueChange = { viewModel.setAppsQuery(it) },
                 modifier = Modifier.weight(1f),
-                corner = 16.dp,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                TextField(
-                    value = state.appsQuery,
-                    onValueChange = { viewModel.setAppsQuery(it) },
-                    singleLine = true,
-                    placeholder = { Text(text = "Buscar app…", color = GlassColors.sub) },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = GlassColors.glassHi,
-                        unfocusedContainerColor = GlassColors.glassHi,
-                        focusedTextColor = GlassColors.text,
-                        unfocusedTextColor = GlassColors.text,
-                        cursorColor = GlassColors.acc,
-                        focusedIndicatorColor = GlassColors.acc,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                )
-            }
-            GlassButton("Atualizar", { viewModel.loadApps() }, compact = true)
+                singleLine = true,
+                placeholder = { Text(text = stringResource(R.string.apps_search_placeholder)) },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Filled.Search, contentDescription = null)
+                },
+                shape = RoundedCornerShape(28.dp),
+            )
+            RadbaButton(
+                text = stringResource(R.string.apps_update),
+                onClick = { viewModel.loadApps() },
+                style = RadbaButtonStyle.Tonal,
+            )
         }
 
-        Text(
-            text = "  ${visible.size} de ${state.apps.size} apps · $openCount abertos · $favoriteCount favoritos",
-            color = GlassColors.sub,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        SectionHeader(
+            title = stringResource(R.string.apps_title),
+            subtitle = stringResource(
+                R.string.apps_count,
+                visible.size,
+                state.apps.size,
+                openCount,
+                favoriteCount,
+            ),
         )
 
         if (visible.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Conecte o projetor para ver os apps",
-                    color = GlassColors.sub,
-                    fontSize = 13.sp,
-                )
-            }
+            EmptyState(
+                icon = Icons.AutoMirrored.Filled.List,
+                title = stringResource(R.string.apps_empty_title),
+                message = stringResource(R.string.apps_empty_message),
+                modifier = Modifier.weight(1f),
+            )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(visible, key = { it.packageName }) { app ->
@@ -135,40 +142,50 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
 
     sheetApp?.let { app ->
         val favorite = app.packageName in state.favorites
-        GlassSheet(
+        RadbaSheet(
             title = app.title,
             subtitle = app.packageName,
             onDismiss = { sheetApp = null },
         ) {
-            GlassButton(
-                "Abrir",
+            RadbaButton(
+                text = stringResource(R.string.apps_open),
                 onClick = {
                     viewModel.launchApp(app)
                     sheetApp = null
                 },
-                selected = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Filled,
             )
-            GlassButton(
-                if (favorite) "Remover dos favoritos" else "Fixar como favorito",
+            RadbaButton(
+                text = if (favorite) {
+                    stringResource(R.string.apps_favorite_remove)
+                } else {
+                    stringResource(R.string.apps_favorite_add)
+                },
                 onClick = {
                     viewModel.toggleFavorite(app.packageName)
                     sheetApp = null
                 },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Tonal,
             )
-            GlassButton(
-                "Forçar parada",
+            RadbaButton(
+                text = stringResource(R.string.apps_force_stop),
                 onClick = {
                     confirm = ConfirmOp(app, false)
                     sheetApp = null
                 },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Outlined,
             )
-            GlassButton(
-                "Desinstalar",
+            RadbaButton(
+                text = stringResource(R.string.apps_uninstall),
                 onClick = {
                     confirm = ConfirmOp(app, true)
                     sheetApp = null
                 },
-                danger = true,
+                modifier = Modifier.fillMaxWidth(),
+                style = RadbaButtonStyle.Danger,
             )
         }
     }
@@ -178,18 +195,22 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
             onDismissRequest = { confirm = null },
             title = {
                 Text(
-                    text = if (op.uninstall) "Desinstalar" else "Forçar parada",
-                    color = GlassColors.text,
+                    text = if (op.uninstall) {
+                        stringResource(R.string.apps_uninstall_title)
+                    } else {
+                        stringResource(R.string.apps_force_stop_title)
+                    },
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             },
             text = {
                 Text(
                     text = if (op.uninstall) {
-                        "Desinstalar ${op.app.packageName}?"
+                        stringResource(R.string.apps_uninstall_message, op.app.packageName)
                     } else {
-                        "Forçar parada de ${op.app.packageName}?"
+                        stringResource(R.string.apps_force_stop_message, op.app.packageName)
                     },
-                    color = GlassColors.sub,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             confirmButton = {
@@ -199,19 +220,32 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                         else viewModel.forceStopApp(op.app.packageName)
                         confirm = null
                     },
-                    modifier = Modifier.heightIn(min = 44.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = if (op.uninstall) "Desinstalar" else "Forçar parada",
-                        color = if (op.uninstall) GlassColors.bad else GlassColors.warn,
+                        text = if (op.uninstall) {
+                            stringResource(R.string.apps_uninstall)
+                        } else {
+                            stringResource(R.string.apps_force_stop)
+                        },
+                        color = if (op.uninstall) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            LocalRadbaExtra.current.warning
+                        },
                     )
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { confirm = null },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Cancelar", color = GlassColors.sub) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
         )
     }
@@ -219,22 +253,22 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
 
 @Composable
 private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
-    val pinnedColor = when {
-        app.running -> GlassColors.ok
-        favorite -> GlassColors.warn
+    val stripeColor = when {
+        app.running -> LocalRadbaExtra.current.success
+        favorite -> LocalRadbaExtra.current.warning
         else -> null
     }
-    GlassCard(
+    RadbaCard(
         onClick = onClick,
         corner = 16.dp,
         contentPadding = PaddingValues(0.dp),
     ) {
-        if (pinnedColor != null) {
+        if (stripeColor != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
-                    .background(pinnedColor),
+                    .background(stripeColor),
             )
         }
         Row(
@@ -244,7 +278,7 @@ private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
             Box(
                 modifier = Modifier
                     .size(42.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Color(palette(app.packageName))),
                 contentAlignment = Alignment.Center,
             ) {
@@ -252,15 +286,15 @@ private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
                 if (icon != null) {
                     Image(
                         bitmap = icon.asImageBitmap(),
-                        contentDescription = "Ícone de ${app.title}",
+                        contentDescription = stringResource(R.string.apps_icon_desc, app.title),
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(42.dp).clip(CircleShape),
+                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)),
                     )
                 } else {
                     Text(
                         text = app.title.take(1).uppercase(),
-                        color = GlassColors.bg,
-                        fontSize = 17.sp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -268,15 +302,14 @@ private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
             Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(
                     text = app.title,
-                    color = GlassColors.text,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                 )
                 Text(
                     text = app.packageName,
-                    color = GlassColors.sub,
-                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                 )
                 if (app.running || favorite) {
@@ -285,37 +318,19 @@ private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (app.running) {
-                            Text(
-                                text = "● ABERTO",
-                                color = GlassColors.ok,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .background(
-                                        GlassColors.ok.copy(alpha = 0.16f),
-                                        RoundedCornerShape(6.dp),
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                            StatusChip(text = stringResource(R.string.apps_badge_open), kind = StatusKind.Ok)
                         }
                         if (favorite) {
-                            Text(
-                                text = "★ FAVORITO",
-                                color = GlassColors.warn,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .background(
-                                        GlassColors.warn.copy(alpha = 0.16f),
-                                        RoundedCornerShape(6.dp),
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                            StatusChip(text = stringResource(R.string.apps_badge_favorite), kind = StatusKind.Warning)
                         }
                     }
                 }
             }
-            Text(text = "›", color = GlassColors.sub, fontSize = 22.sp)
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

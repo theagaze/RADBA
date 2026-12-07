@@ -1,14 +1,15 @@
 package com.radba.remoto.data
 
 import android.graphics.Bitmap
+import com.radba.remoto.R
 
-enum class Tab(val label: String, val glyph: String) {
-    HOME("Início", "⌂"),
-    APPS("Apps", "▦"),
-    FILES("Arquivos", "▤"),
-    PERF("Desempenho", "⚡"),
-    SETTINGS("Ajustes", "⚙"),
-    TERMINAL("Terminal", ">_"),
+enum class Tab(val labelRes: Int) {
+    HOME(R.string.nav_home),
+    APPS(R.string.nav_apps),
+    FILES(R.string.nav_files),
+    PERF(R.string.nav_perf),
+    SETTINGS(R.string.nav_settings),
+    TERMINAL(R.string.nav_terminal),
 }
 
 enum class ConnectionState { CONNECTING, CONNECTED, DISCONNECTED }
@@ -40,7 +41,6 @@ data class PictureBase(
 
 data class Prefs(
     val host: String = "192.168.100.12:5555",
-    val dim: Int = 0,
     val mirror: Boolean = true,
     val base: PictureBase = PictureBase(),
     val rootFixVideo: Boolean = true,
@@ -63,10 +63,16 @@ data class AppInfo(
     val activity: String,
     val title: String,
     val running: Boolean = false,
+    val favorite: Boolean = false,
     val icon: Bitmap? = null,
 )
 
-data class ProcessInfo(val pid: Int, val name: String)
+data class ProcessInfo(
+    val pid: Int,
+    val name: String,
+    val cpuPct: Float = 0f,
+    val memKb: Int = 0,
+)
 
 data class FileEntry(
     val name: String,

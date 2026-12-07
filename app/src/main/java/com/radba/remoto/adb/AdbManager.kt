@@ -133,7 +133,8 @@ class AdbManager(context: Context) : Closeable {
     fun startMonitor(
         scope: CoroutineScope,
         controlAlive: () -> Boolean = { false },
-        onStatus: (Boolean) -> Unit,
+        onStatus: ((Boolean) -> Unit)? = null,
+        onOnlineChange: ((Boolean) -> Unit)? = null,
     ) {
         stopMonitor()
         var lastEmitted: Boolean? = null
@@ -188,7 +189,8 @@ class AdbManager(context: Context) : Closeable {
                 }
                 if (lastEmitted != online.value) {
                     lastEmitted = online.value
-                    onStatus(online.value)
+                    onStatus?.invoke(online.value)
+                    onOnlineChange?.invoke(online.value)
                 }
                 delay(1_000L)
             }

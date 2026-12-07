@@ -48,6 +48,103 @@ class DeviceServices(private val adb: AdbManager) {
         return result.ok
     }
 
+    suspend fun applyDialogueAudioPreset(): Result<String> {
+        val script = """
+            ok=0; applied="";
+            apply_tinymix_eq() {
+              if ! command -v tinymix >/dev/null 2>&1; then return 1; fi
+              controls=${'$'}(tinymix 2>/dev/null || true);
+              [ -n "${'$'}controls" ] || return 1;
+              set_eq() { name=${'$'}1; val=${'$'}2; echo "${'$'}controls" | grep -F "${'$'}name" >/dev/null 2>&1 && tinymix "${'$'}name" "${'$'}val" >/dev/null 2>&1 && applied="${'$'}applied ${'$'}name=${'$'}val" && ok=1; }
+              for sw in "EQ Switch" "EQ Enable" "Audio EQ Enable" "Equalizer Switch" "DSP Equalizer" ; do
+                echo "${'$'}controls" | grep -F "${'$'}sw" >/dev/null 2>&1 && tinymix "${'$'}sw" 1 >/dev/null 2>&1 && ok=1;
+              done
+              set_eq "EQ1 Gain" -3; set_eq "EQ2 Gain" -1; set_eq "EQ3 Gain" 2; set_eq "EQ4 Gain" 3; set_eq "EQ5 Gain" 1;
+              set_eq "EQ Band 1" -3; set_eq "EQ Band 2" -1; set_eq "EQ Band 3" 1; set_eq "EQ Band 4" 3; set_eq "EQ Band 5" 1;
+              set_eq "HIFI EQ1 Gain" -3; set_eq "HIFI EQ2 Gain" -1; set_eq "HIFI EQ3 Gain" 2; set_eq "HIFI EQ4 Gain" 3; set_eq "HIFI EQ5 Gain" 1;
+              return ${'$'}ok;
+            }
+            apply_mixer_eq() {
+              if command -v amixer >/dev/null 2>&1; then
+                amixer sset 'Bass' 35% >/dev/null 2>&1 && applied="${'$'}applied Bass=35%" && ok=1;
+                amixer sset 'Treble' 60% >/dev/null 2>&1 && applied="${'$'}applied Treble=60%" && ok=1;
+                amixer sset 'Voice' 75% >/dev/null 2>&1 && applied="${'$'}applied Voice=75%" && ok=1;
+                amixer sset 'Dialog' 75% >/dev/null 2>&1 && applied="${'$'}applied Dialog=75%" && ok=1;
+              fi
+              return ${'$'}ok;
+            }
+            apply_settings_eq() {
+              settings put system equalizer_preset 2 >/dev/null 2>&1 && applied="${'$'}applied equalizer_preset=2" && ok=1;
+              settings put system eq_preset 2 >/dev/null 2>&1 && applied="${'$'}applied eq_preset=2" && ok=1;
+              settings put system sound_effect_eq_preset 2 >/dev/null 2>&1 && applied="${'$'}applied sound_effect_eq_preset=2" && ok=1;
+              return ${'$'}ok;
+            }
+            apply_tinymix_eq || true
+            apply_mixer_eq || true
+            apply_settings_eq || true
+            if [ "${'$'}ok" = "1" ]; then echo "OK${'$'}applied"; else echo "NOEQ"; fi
+        """.trimIndent()
+        return runAudioScript(script)
+    }
+
+    suspend fun resetAudioEqualizer(): Result<String> {
+        val script = """
+            ok=0; applied="";
+            reset_tinymix_eq() {
+              if ! command -v tinymix >/dev/null 2>&1; then return 1; fi
+              controls=${'$'}(tinymix 2>/dev/null || true);
+              [ -n "${'$'}controls" ] || return 1;
+              set_eq() { name=${'$'}1; val=${'$'}2; echo "${'$'}controls" | grep -F "${'$'}name" >/dev/null 2>&1 && tinymix "${'$'}name" "${'$'}val" >/dev/null 2>&1 && applied="${'$'}applied ${'$'}name=${'$'}val" && ok=1; }
+              for sw in "EQ Switch" "EQ Enable" "Audio EQ Enable" "Equalizer Switch" "DSP Equalizer" ; do
+                echo "${'$'}controls" | grep -F "${'$'}sw" >/dev/null 2>&1 && tinymix "${'$'}sw" 0 >/dev/null 2>&1 && applied="${'$'}applied ${'$'}sw=0" && ok=1;
+              done
+              for n in 1 2 3 4 5 6 7 8 9 10; do
+                set_eq "EQ${'$'}n Gain" 0; set_eq "EQ Band ${'$'}n" 0; set_eq "HIFI EQ${'$'}n Gain" 0;
+              done
+              return ${'$'}ok;
+            }
+            reset_mixer_eq() {
+              if command -v amixer >/dev/null 2>&1; then
+                amixer sset 'Bass' 50% >/dev/null 2>&1 && applied="${'$'}applied Bass=50%" && ok=1;
+                amixer sset 'Treble' 50% >/dev/null 2>&1 && applied="${'$'}applied Treble=50%" && ok=1;
+                amixer sset 'Voice' 50% >/dev/null 2>&1 && applied="${'$'}applied Voice=50%" && ok=1;
+                amixer sset 'Dialog' 50% >/dev/null 2>&1 && applied="${'$'}applied Dialog=50%" && ok=1;
+              fi
+              return ${'$'}ok;
+            }
+            reset_settings_eq() {
+              settings delete system equalizer_preset >/dev/null 2>&1 && ok=1;
+              settings delete system eq_preset >/dev/null 2>&1 && ok=1;
+              settings delete system sound_effect_eq_preset >/dev/null 2>&1 && ok=1;
+              settings put system equalizer_preset 0 >/dev/null 2>&1 && applied="${'$'}applied equalizer_preset=0" && ok=1;
+              return ${'$'}ok;
+            }
+            reset_tinymix_eq || true
+            reset_mixer_eq || true
+            reset_settings_eq || true
+            if [ "${'$'}ok" = "1" ]; then echo "OK${'$'}applied"; else echo "NOEQ"; fi
+        """.trimIndent()
+        return runAudioScript(script)
+    }
+
+    private suspend fun runAudioScript(script: String): Result<String> {
+        val root = adb.rootShell(script, 15_000L)
+        val rootOut = root.stdout.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }.orEmpty()
+        if (rootOut.startsWith("OK")) {
+            return Result.success(rootOut.removePrefix("OK").trim().ifBlank { "aplicado" })
+        }
+        val plain = adb.shell(script, 15_000L)
+        val out = plain.stdout.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }.orEmpty()
+        return when {
+            out.startsWith("OK") -> Result.success(out.removePrefix("OK").trim().ifBlank { "aplicado" })
+            out == "NOEQ" || rootOut == "NOEQ" ->
+                Result.failure(IOException("O dispositivo n?o exp?s controles de EQ acess?veis via ADB/root."))
+            plain.ok -> Result.success(out.ifBlank { "comando executado" })
+            root.ok -> Result.success(rootOut.ifBlank { "comando executado" })
+            else -> Result.failure(IOException(sfError(root).ifBlank { sfError(plain).ifBlank { "Falha ao executar comando de ?udio." } }))
+        }
+    }
+
     suspend fun applyVirtualBrightness(pct: Int, warmth: Int): Result<Unit> {
         val percent = clampInt(pct, 10, 100)
         val warm = clampInt(warmth, 0, 100)
@@ -118,24 +215,62 @@ class DeviceServices(private val adb: AdbManager) {
     }
 
     suspend fun listProcesses(): List<ProcessInfo> {
-        val result = adb.shell("ps -A -o PID,NAME 2>/dev/null || ps", 30_000)
+        val top = adb.shell("top -b -n 1 2>/dev/null | head -n 120", 30_000)
         val processes = mutableListOf<ProcessInfo>()
-        for (line in result.stdout.lineSequence()) {
-            val parts = line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            if (parts.size < 2) continue
-            val pid = parts[0].toIntOrNull() ?: continue
-            val name = parts.last()
-            if (name == "NAME" || name == "CMD" || name.startsWith("[")) continue
-            if (name.startsWith("android", ignoreCase = true) ||
-                name.startsWith("com.android", ignoreCase = true) ||
-                name.startsWith("system", ignoreCase = true) ||
-                name.startsWith("zygote", ignoreCase = true)
-            ) {
-                continue
+        if (top.ok && top.stdout.isNotBlank()) {
+            for (line in top.stdout.lines()) {
+                val t = line.trim()
+                if (t.isEmpty() || t.startsWith("PID", true) || t.startsWith("User", true) || t.startsWith("Tasks", true) || t.startsWith("%Cpu", true) || t.startsWith("MiB", true)) continue
+                val parts = t.split(Regex("\\s+"))
+                if (parts.size < 5) continue
+                val pid = parts[0].toIntOrNull() ?: continue
+                // Common Android toybox top: PID USER PR NI VIRT RES SHR S[%CPU] %MEM TIME+ ARGS
+                // Or: PID PR CPU% S #THR VSS RSS PCY UID Name
+                val name = parts.last().trim()
+                if (name.isBlank() || name.startsWith("[")) continue
+                val lower = name.lowercase(Locale.ROOT)
+                if (lower == "top" || lower == "ps" || lower == "sh") continue
+                val cpu = parts.mapNotNull { it.replace(",", ".").toFloatOrNull() }.firstOrNull { it in 0f..1000f && parts.indexOf(it.toString()) > 0 }
+                    ?: parts.getOrNull(8)?.replace(",", ".")?.toFloatOrNull() ?: 0f
+                val resRaw = parts.getOrNull(5).orEmpty()
+                val memKb = when {
+                    resRaw.endsWith("M", true) -> ((resRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f) * 1024).toInt()
+                    resRaw.endsWith("G", true) -> ((resRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f) * 1024 * 1024).toInt()
+                    resRaw.all { it.isDigit() } -> resRaw.toIntOrNull() ?: 0
+                    else -> parts.getOrNull(6)?.takeIf { it.all(Char::isDigit) }?.toIntOrNull() ?: 0
+                }
+                val cpuPct = parts.getOrNull(8)?.replace(",", ".")?.toFloatOrNull()
+                    ?: parts.firstOrNull { it.contains('.') && it.replace(",", ".").toFloatOrNull() != null && it != parts[0] }?.replace(",", ".")?.toFloatOrNull()
+                    ?: cpu
+                processes.add(ProcessInfo(pid, name, cpuPct.coerceAtLeast(0f), memKb.coerceAtLeast(0)))
             }
-            processes.add(ProcessInfo(pid, name))
         }
-        return processes.sortedBy { it.pid }
+        if (processes.isEmpty()) {
+            val ps = adb.shell("ps -A -o PID,NAME 2>/dev/null || ps -A 2>/dev/null || ps", 30_000)
+            for (line in ps.stdout.lineSequence()) {
+                val parts = line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (parts.size < 2) continue
+                val pid = parts[0].toIntOrNull() ?: continue
+                val name = parts.last()
+                if (name == "NAME" || name == "CMD" || name.startsWith("[")) continue
+                processes.add(ProcessInfo(pid, name))
+            }
+        }
+        return processes
+            .groupBy { it.pid }
+            .mapNotNull { (_, v) -> v.maxByOrNull { it.cpuPct + it.memKb / 1024f } }
+            .sortedByDescending { it.cpuPct }
+    }
+
+    suspend fun cleanupMemory(): String {
+        val cmds = listOf(
+            "am kill-all 2>/dev/null || true",
+            "cmd activity kill-all 2>/dev/null || true",
+            "for p in $(ps -A -o PID,NAME 2>/dev/null | awk '{print \$1\":\"\$2}'); do pid=\${p%%:*}; name=\${p#*:}; case \"\$name\" in *com.radba.remoto*|*adbd*|*system_server*|*zygote*|*zygote64*|*surfaceflinger*|*servicemanager*|*android.system*|*com.android.systemui*|*com.android.settings*|*inputflinger*|*audioserver*) ;; com.*|org.*|app.*) kill -9 \$pid 2>/dev/null || true ;; esac; done",
+            "sync 2>/dev/null || true",
+        )
+        for (c in cmds) runCatching { adb.shell(c, 20_000) }
+        return "Limpeza solicitada. Apps em segundo plano foram encerrados; servi?os essenciais mantidos."
     }
 
     suspend fun listDir(path: String): List<FileEntry> {
@@ -311,7 +446,7 @@ class DeviceServices(private val adb: AdbManager) {
             for (xmlPath in candidates) {
                 val xml = unzipGz(apk, xmlPath, 10_000) ?: continue
                 val foregroundId = ApkMetaParser.parseForeground(xml) ?: continue
-                val foregroundPaths = ApkMetaParser.parseArsc(arsc!!, setOf(foregroundId))[foregroundId].orEmpty()
+                val foregroundPaths = arsc?.let { ApkMetaParser.parseArsc(it, setOf(foregroundId))[foregroundId].orEmpty() }.orEmpty()
                 imagePaths.addAll(foregroundPaths.filterNot { it.endsWith(".xml", ignoreCase = true) })
                 if (imagePaths.isNotEmpty()) break
             }

@@ -2,6 +2,7 @@ package com.radba.remoto.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,16 +35,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.radba.remoto.MainViewModel
+import com.radba.remoto.R
 import com.radba.remoto.data.FileEntry
-import com.radba.remoto.ui.components.GlassButton
-import com.radba.remoto.ui.components.GlassCard
-import com.radba.remoto.ui.components.GlassSheet
-import com.radba.remoto.ui.theme.GlassColors
+import com.radba.remoto.ui.components.EmptyState
+import com.radba.remoto.ui.components.RadbaButton
+import com.radba.remoto.ui.components.RadbaButtonStyle
+import com.radba.remoto.ui.components.RadbaCard
+import com.radba.remoto.ui.components.RadbaSheet
 import com.radba.remoto.util.human
 import com.radba.remoto.util.palette
 
@@ -69,50 +82,61 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     var textOp by remember { mutableStateOf<TextOp?>(null) }
     var textDraft by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        OutlinedTextField(
+            value = pathDraft,
+            onValueChange = { pathDraft = it },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            shape = RoundedCornerShape(28.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(
+                onGo = { viewModel.setFilesPath(pathDraft) },
+            ),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                corner = 16.dp,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                TextField(
-                    value = pathDraft,
-                    onValueChange = { pathDraft = it },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = GlassColors.glassHi,
-                        unfocusedContainerColor = GlassColors.glassHi,
-                        focusedTextColor = GlassColors.text,
-                        unfocusedTextColor = GlassColors.text,
-                        cursorColor = GlassColors.acc,
-                        focusedIndicatorColor = GlassColors.acc,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                GlassButton("Ir", { viewModel.setFilesPath(pathDraft) }, modifier = Modifier.weight(1f), compact = true)
-                GlassButton("⬆ Acima", { viewModel.filesParent() }, modifier = Modifier.weight(1f), compact = true)
-                GlassButton("↻ Atualizar", { viewModel.reloadFiles() }, modifier = Modifier.weight(1f), compact = true)
-            }
+            RadbaButton(
+                text = stringResource(R.string.files_go),
+                onClick = { viewModel.setFilesPath(pathDraft) },
+                modifier = Modifier.weight(1f),
+                style = RadbaButtonStyle.Tonal,
+            )
+            RadbaButton(
+                text = stringResource(R.string.files_up),
+                onClick = { viewModel.filesParent() },
+                modifier = Modifier.weight(1f),
+                style = RadbaButtonStyle.Outlined,
+            )
+            RadbaButton(
+                text = stringResource(R.string.files_update),
+                onClick = { viewModel.reloadFiles() },
+                modifier = Modifier.weight(1f),
+                style = RadbaButtonStyle.Outlined,
+            )
         }
 
+        Text(
+            text = state.filesPath,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
+
         if (state.files.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(text = "Pasta vazia", color = GlassColors.sub, fontSize = 13.sp)
-            }
+            EmptyState(
+                icon = Icons.AutoMirrored.Filled.List,
+                title = stringResource(R.string.files_empty_title),
+                message = state.filesPath,
+                modifier = Modifier.weight(1f),
+            )
         } else {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(state.files, key = { it.path }) { entry ->
@@ -124,80 +148,89 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            GlassButton(
-                "Enviar",
-                { uploadLauncher.launch("*/*") },
+            RadbaButton(
+                text = stringResource(R.string.files_send),
+                onClick = { uploadLauncher.launch("*/*") },
                 modifier = Modifier.weight(1f),
-                selected = true,
-                compact = true,
+                style = RadbaButtonStyle.Filled,
             )
-            GlassButton(
-                "Nova pasta",
-                {
+            RadbaButton(
+                text = stringResource(R.string.files_new_folder),
+                onClick = {
                     textDraft = ""
                     newFolderDialog = true
                 },
                 modifier = Modifier.weight(1f),
-                compact = true,
+                style = RadbaButtonStyle.Tonal,
             )
-            GlassButton(
-                "Instalar APK",
-                { apkLauncher.launch(arrayOf("application/vnd.android.package-archive")) },
+            RadbaButton(
+                text = stringResource(R.string.files_install_apk),
+                onClick = {
+                    apkLauncher.launch(arrayOf("application/vnd.android.package-archive"))
+                },
                 modifier = Modifier.weight(1f),
-                compact = true,
+                style = RadbaButtonStyle.Outlined,
             )
         }
     }
 
     sheetEntry?.let { entry ->
-        GlassSheet(
+        RadbaSheet(
             title = entry.name,
-            subtitle = if (entry.isDir) "Pasta" else human(entry.size),
+            subtitle = if (entry.isDir) stringResource(R.string.files_folder) else human(entry.size),
             onDismiss = { sheetEntry = null },
         ) {
-            GlassButton(
-                "Baixar para o celular",
+            RadbaButton(
+                text = stringResource(R.string.files_download_to_phone),
                 onClick = {
                     downloadTarget = entry
                     runCatching { downloadLauncher.launch(entry.name) }
                     sheetEntry = null
                 },
-                selected = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Filled,
             )
-            GlassButton(
-                "Renomear",
+            RadbaButton(
+                text = stringResource(R.string.files_rename),
                 onClick = {
                     textDraft = entry.name
                     textOp = TextOp(TextOpKind.RENAME, entry)
                     sheetEntry = null
                 },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Tonal,
             )
-            GlassButton(
-                "Copiar para…",
+            RadbaButton(
+                text = stringResource(R.string.files_copy_to),
                 onClick = {
                     textDraft = state.filesPath
                     textOp = TextOp(TextOpKind.COPY, entry)
                     sheetEntry = null
                 },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Tonal,
             )
-            GlassButton(
-                "Mover para…",
+            RadbaButton(
+                text = stringResource(R.string.files_move_to),
                 onClick = {
                     textDraft = state.filesPath
                     textOp = TextOp(TextOpKind.MOVE, entry)
                     sheetEntry = null
                 },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                style = RadbaButtonStyle.Tonal,
             )
-            GlassButton(
-                "Apagar",
+            RadbaButton(
+                text = stringResource(R.string.files_delete),
                 onClick = {
                     deleteTarget = entry
                     sheetEntry = null
                 },
-                danger = true,
+                modifier = Modifier.fillMaxWidth(),
+                style = RadbaButtonStyle.Danger,
             )
         }
     }
@@ -205,22 +238,42 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     deleteTarget?.let { entry ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text(text = "Apagar", color = GlassColors.text) },
-            text = { Text(text = "Apagar “${entry.name}”? Não pode ser desfeito.", color = GlassColors.sub) },
+            title = {
+                Text(
+                    text = stringResource(R.string.files_delete),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.files_delete_message, entry.name),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.deleteFile(entry)
                         deleteTarget = null
                     },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Apagar", color = GlassColors.bad) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.files_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             },
             dismissButton = {
                 TextButton(
                     onClick = { deleteTarget = null },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Cancelar", color = GlassColors.sub) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
         )
     }
@@ -228,22 +281,20 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     if (newFolderDialog) {
         AlertDialog(
             onDismissRequest = { newFolderDialog = false },
-            title = { Text(text = "Nova pasta", color = GlassColors.text) },
+            title = {
+                Text(
+                    text = stringResource(R.string.files_new_folder),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
             text = {
-                TextField(
+                OutlinedTextField(
                     value = textDraft,
                     onValueChange = { textDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text(text = "Nome da pasta:") },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = GlassColors.glassHi,
-                        unfocusedContainerColor = GlassColors.glassHi,
-                        focusedTextColor = GlassColors.text,
-                        unfocusedTextColor = GlassColors.text,
-                        cursorColor = GlassColors.acc,
-                        focusedIndicatorColor = GlassColors.acc,
-                        unfocusedIndicatorColor = GlassColors.edgeHi,
-                    ),
+                    label = { Text(text = stringResource(R.string.files_name_label)) },
+                    shape = RoundedCornerShape(16.dp),
                 )
             },
             confirmButton = {
@@ -252,43 +303,55 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                         viewModel.newFolder(textDraft.trim())
                         newFolderDialog = false
                     },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Criar", color = GlassColors.acc) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.files_create),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             },
             dismissButton = {
                 TextButton(
                     onClick = { newFolderDialog = false },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Cancelar", color = GlassColors.sub) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
         )
     }
 
     textOp?.let { op ->
         val title = when (op.kind) {
-            TextOpKind.RENAME -> "Renomear"
-            TextOpKind.COPY -> "Copiar para"
-            TextOpKind.MOVE -> "Mover para"
+            TextOpKind.RENAME -> stringResource(R.string.files_rename)
+            TextOpKind.COPY -> stringResource(R.string.files_copy_to)
+            TextOpKind.MOVE -> stringResource(R.string.files_move_to)
         }
-        val fieldLabel = if (op.kind == TextOpKind.RENAME) "Novo nome:" else "Pasta de destino:"
+        val fieldLabel = if (op.kind == TextOpKind.RENAME) {
+            stringResource(R.string.files_new_name_label)
+        } else {
+            stringResource(R.string.files_dest_folder_label)
+        }
         AlertDialog(
             onDismissRequest = { textOp = null },
-            title = { Text(text = title, color = GlassColors.text) },
+            title = {
+                Text(
+                    text = title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
             text = {
-                TextField(
+                OutlinedTextField(
                     value = textDraft,
                     onValueChange = { textDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text(text = fieldLabel) },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = GlassColors.glassHi,
-                        unfocusedContainerColor = GlassColors.glassHi,
-                        focusedTextColor = GlassColors.text,
-                        unfocusedTextColor = GlassColors.text,
-                        cursorColor = GlassColors.acc,
-                        focusedIndicatorColor = GlassColors.acc,
-                        unfocusedIndicatorColor = GlassColors.edgeHi,
-                    ),
+                    shape = RoundedCornerShape(16.dp),
                 )
             },
             confirmButton = {
@@ -301,14 +364,24 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                         }
                         textOp = null
                     },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Confirmar", color = GlassColors.acc) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.files_confirm),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             },
             dismissButton = {
                 TextButton(
                     onClick = { textOp = null },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Cancelar", color = GlassColors.sub) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
         )
     }
@@ -316,31 +389,44 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
 
 @Composable
 private fun FileRow(entry: FileEntry, onClick: () -> Unit) {
-    val sub = if (entry.isDir) "Pasta" else human(entry.size)
-    val letter = if (entry.isDir) {
-        "▸"
-    } else if ('.' in entry.name) {
-        entry.name.substringAfterLast('.').take(3).uppercase()
+    val sub = if (entry.isDir) stringResource(R.string.files_folder) else human(entry.size)
+    val fallback = stringResource(R.string.files_file_fallback)
+    val letter = if ('.' in entry.name) {
+        entry.name.substringAfterLast('.').take(3).uppercase().ifBlank { fallback }
     } else {
-        "▤"
+        fallback
     }
-    GlassCard(
+    RadbaCard(
         onClick = onClick,
         corner = 16.dp,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassCard(
-                modifier = Modifier.size(36.dp),
-                corner = 12.dp,
-                accent = if (entry.isDir) GlassColors.acc else Color(palette(entry.name)),
-                contentPadding = PaddingValues(0.dp),
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (entry.isDir) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            Color(palette(entry.name))
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (entry.isDir) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_tab_files),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                } else {
                     Text(
                         text = letter,
-                        color = if (entry.isDir) GlassColors.acc else GlassColors.text,
-                        fontSize = if (entry.isDir) 16.sp else 10.sp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -348,14 +434,21 @@ private fun FileRow(entry: FileEntry, onClick: () -> Unit) {
             Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(
                     text = entry.name,
-                    color = GlassColors.text,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                 )
-                Text(text = sub, color = GlassColors.sub, fontSize = 11.sp)
+                Text(
+                    text = sub,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            Text(text = "›", color = GlassColors.sub, fontSize = 22.sp)
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

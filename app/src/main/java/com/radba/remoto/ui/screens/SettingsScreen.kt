@@ -8,14 +8,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,17 +32,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.radba.remoto.MainViewModel
+import com.radba.remoto.R
 import com.radba.remoto.data.ToastKind
-import com.radba.remoto.ui.components.GlassButton
-import com.radba.remoto.ui.components.GlassCard
-import com.radba.remoto.ui.components.GlassSlider
-import com.radba.remoto.ui.components.GlassToggle
-import com.radba.remoto.ui.theme.GlassColors
+import com.radba.remoto.ui.components.RadbaButton
+import com.radba.remoto.ui.components.RadbaButtonStyle
+import com.radba.remoto.ui.components.RadbaCard
+import com.radba.remoto.ui.components.SectionHeader
+import com.radba.remoto.ui.components.StatusChip
+import com.radba.remoto.ui.components.StatusKind
+import com.radba.remoto.ui.theme.LocalRadbaExtra
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
@@ -46,302 +58,391 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     var pairAddress by remember { mutableStateOf(prefs.host.substringBefore(":") + ":") }
     var pairCode by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    val colors = MaterialTheme.colorScheme
+    val extra = LocalRadbaExtra.current
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        GlassCard {
-            Text(text = "Conexão", color = GlassColors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            GlassCard(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                corner = 14.dp,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                TextField(
+        item {
+            SectionHeader(title = stringResource(R.string.settings_connection))
+            RadbaCard(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
                     value = hostDraft,
                     onValueChange = { hostDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = GlassColors.glassHi,
-                        unfocusedContainerColor = GlassColors.glassHi,
-                        focusedTextColor = GlassColors.text,
-                        unfocusedTextColor = GlassColors.text,
-                        cursorColor = GlassColors.acc,
-                        focusedIndicatorColor = GlassColors.acc,
-                        unfocusedIndicatorColor = Color.Transparent,
+                    shape = RoundedCornerShape(16.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
                     ),
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                GlassButton(
-                    "Salvar",
-                    onClick = { viewModel.setHost(hostDraft) },
-                    modifier = Modifier.weight(1f),
-                    selected = true,
-                    compact = true,
-                )
-                GlassButton(
-                    "Reconectar",
-                    onClick = { viewModel.reconnect() },
-                    modifier = Modifier.weight(1f),
-                    compact = true,
-                )
-            }
-            Text(
-                text = "Conexão: ${state.connectionText}",
-                color = GlassColors.sub,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            Text(
-                text = "Endereço: ${prefs.host}",
-                color = GlassColors.sub,
-                fontSize = 11.sp,
-            )
-            state.settingsNote?.let { note ->
-                val noteColor = when (note.kind) {
-                    ToastKind.OK -> GlassColors.ok
-                    ToastKind.ERROR -> GlassColors.bad
-                    ToastKind.INFO -> GlassColors.acc
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RadbaButton(
+                        text = stringResource(R.string.settings_save),
+                        onClick = { viewModel.setHost(hostDraft) },
+                        modifier = Modifier.weight(1f),
+                        style = RadbaButtonStyle.Filled,
+                    )
+                    RadbaButton(
+                        text = stringResource(R.string.settings_reconnect),
+                        onClick = { viewModel.reconnect() },
+                        modifier = Modifier.weight(1f),
+                        style = RadbaButtonStyle.Tonal,
+                    )
                 }
-                Text(text = note.text, color = noteColor, fontSize = 11.sp)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                GlassButton(
-                    "Parear (Android 11+)",
+                Text(
+                    text = stringResource(R.string.settings_connection_status, state.connectionText),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    text = stringResource(R.string.settings_address, prefs.host),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                state.settingsNote?.let { note ->
+                    val noteContainer = when (note.kind) {
+                        ToastKind.OK -> extra.successContainer
+                        ToastKind.ERROR -> colors.errorContainer
+                        ToastKind.INFO -> colors.secondaryContainer
+                    }
+                    val noteContent = when (note.kind) {
+                        ToastKind.OK -> extra.onSuccessContainer
+                        ToastKind.ERROR -> colors.onErrorContainer
+                        ToastKind.INFO -> colors.onSecondaryContainer
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = noteContainer,
+                        contentColor = noteContent,
+                        modifier = Modifier.padding(top = 8.dp),
+                    ) {
+                        Text(
+                            text = note.text,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                RadbaButton(
+                    text = stringResource(R.string.settings_pair_android11),
                     onClick = {
                         pairAddress = prefs.host.substringBefore(":") + ":"
                         pairCode = ""
                         pairDialog = true
                     },
-                    modifier = Modifier.weight(1f),
-                    compact = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    style = RadbaButtonStyle.Tonal,
                 )
-                GlassButton(
-                    "Ativar Wi-Fi via USB (tcpip 5555)",
-                    onClick = { viewModel.enableWifiAdb() },
-                    modifier = Modifier.weight(1f),
-                    compact = true,
+                RadbaButton(
+                    text = stringResource(R.string.settings_persistent_port),
+                    onClick = { viewModel.setPersistentAdbPort() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    style = RadbaButtonStyle.Filled,
                 )
-            }
-        }
-
-        GlassCard {
-            Text(
-                text = "Transmissão melhorada",
-                color = GlassColors.text,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            GlassToggle(
-                checked = prefs.mirror,
-                onCheckedChange = { viewModel.setMirrorEnabled(it) },
-                label = "Espelhamento ao vivo",
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
-            Text(
-                text = "Perfil automático de 30 a 60 FPS conforme a rede. " +
-                    "Ao desativar, usa captura periódica.",
-                color = GlassColors.sub,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            Text(
-                text = "Perfil ativo: ${state.mirrorTier} · ${state.mirrorFps} FPS · ${state.mirrorLatencyMs} ms",
-                color = GlassColors.acc,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                GlassButton(
-                    "Reiniciar vídeo",
-                    onClick = { viewModel.startMirror() },
-                    modifier = Modifier.fillMaxWidth(),
-                    selected = true,
-                    compact = true,
-                )
-            }
-        }
-
-        GlassCard {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Root",
-                    color = GlassColors.text,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
+                    text = stringResource(R.string.settings_persistent_port_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
-                val root = state.rootStatus
-                val rootLabel = when (root.available) {
-                    null -> "não verificado"
-                    true -> "● root ok · ${root.detail.ifBlank { "uid=0" }}"
-                    false -> "● sem root · ${root.detail.ifBlank { "indisponível" }}"
-                }
-                val rootColor = when (root.available) {
-                    true -> GlassColors.ok
-                    false -> GlassColors.bad
-                    null -> GlassColors.sub
-                }
-                Text(
-                    text = rootLabel,
-                    color = rootColor,
-                    fontSize = 11.sp,
-                    modifier = Modifier.weight(1.4f),
-                )
-            }
-            GlassToggle(
-                checked = prefs.rootFixVideo,
-                onCheckedChange = { viewModel.setRootFix(it) },
-                label = "Corrigir vídeo verde no espelho (Root)",
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
-            Text(
-                text = "Aplica SurfaceFlinger 1008 i32 1 e força decodificação em software " +
-                    "(vendor.media.c2.vdec.support=false) sem alterar arquivos do sistema.",
-                color = GlassColors.sub,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-
-        GlassCard {
-            Text(
-                text = "Brilho virtual",
-                color = GlassColors.text,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(text = "☀ Brilho virtual", color = GlassColors.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                Text(text = "${state.brightnessPct}%", color = GlassColors.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            GlassSlider(
-                value = state.brightnessPct.toFloat(),
-                onValueChange = { value -> viewModel.setBrightness(value.toInt(), null, true) },
-                modifier = Modifier.fillMaxWidth(),
-                valueRange = 10f..100f,
-                accent = GlassColors.warn,
-            )
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "☾ Filtro quente / conforto noturno",
-                    color = GlassColors.text,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(text = "${state.warmPct}%", color = GlassColors.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            GlassSlider(
-                value = state.warmPct.toFloat(),
-                onValueChange = { value -> viewModel.setBrightness(state.brightnessPct, value.toInt(), true) },
-                modifier = Modifier.fillMaxWidth(),
-                valueRange = 0f..100f,
-                accent = GlassColors.acc2,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                for ((label, pct, warm) in listOf(
-                    Triple("Normal 100%", 100, 0),
-                    Triple("Cinema 65%", 65, 0),
-                    Triple("Madrugada 35%", 35, 15),
-                    Triple("Mínimo 15%", 15, 0),
-                )) {
-                    GlassButton(
-                        label,
-                        onClick = { viewModel.applyBrightnessPreset(pct, warm) },
-                        modifier = Modifier.weight(1f),
-                        compact = true,
+                SelectionContainer {
+                    Text(
+                        text = stringResource(R.string.settings_persistent_port_cmd),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
             }
-            Text(
-                text = "Usa SurfaceFlinger 1015 (matriz de cor) + 1008 (desativa HW Overlays) via root. " +
-                    "Mínimo seguro: 10%.",
-                color = GlassColors.sub,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
         }
 
-        GlassCard {
-            Text(
-                text = "Diagnóstico de erros",
-                color = GlassColors.text,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            GlassToggle(
-                checked = prefs.verboseErrors,
-                onCheckedChange = { viewModel.setVerboseErrors(it) },
-                label = "Log de erros (modo diagnose)",
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                accent = GlassColors.bad,
-            )
-            Text(
-                text = "Registra apenas falhas e repetições em loop. Mensagens iguais são agrupadas com contador.",
-                color = GlassColors.sub,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            if (prefs.verboseErrors) {
+        item {
+            SectionHeader(title = stringResource(R.string.settings_transmission))
+            RadbaCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_live_mirror),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_live_mirror_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.mirror,
+                        onCheckedChange = { viewModel.setMirrorEnabled(it) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        R.string.settings_active_profile,
+                        state.mirrorTier,
+                        state.mirrorFps,
+                        state.mirrorLatencyMs,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.primary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                RadbaButton(
+                    text = stringResource(R.string.settings_restart_video),
+                    onClick = { viewModel.startMirror() },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    style = RadbaButtonStyle.Filled,
+                )
+            }
+        }
+
+        item {
+            SectionHeader(title = stringResource(R.string.settings_root))
+            RadbaCard(modifier = Modifier.fillMaxWidth()) {
+                val root = state.rootStatus
+                val rootLabel = when (root.available) {
+                    null -> stringResource(R.string.settings_root_checking)
+                    true -> stringResource(R.string.settings_root_available, root.detail.ifBlank { "uid=0" })
+                    false -> stringResource(R.string.settings_root_unavailable, root.detail.ifBlank { stringResource(R.string.common_unavailable) })
+                }
+                val rootKind = when (root.available) {
+                    true -> StatusKind.Ok
+                    false -> StatusKind.Error
+                    null -> StatusKind.Neutral
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${state.errorLog.size} evento(s)",
-                        color = GlassColors.sub,
-                        fontSize = 11.sp,
+                        text = stringResource(R.string.settings_root),
+                        style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                     )
-                    GlassButton(
-                        "Limpar",
-                        onClick = { viewModel.clearErrorLog() },
-                        compact = true,
-                        danger = true,
+                    StatusChip(text = rootLabel, kind = rootKind)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_root_fix),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = prefs.rootFixVideo,
+                        onCheckedChange = { viewModel.setRootFix(it) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
-                SelectionContainer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 240.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 6.dp),
+                Text(
+                    text = stringResource(R.string.settings_root_fix_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+
+        item {
+            SectionHeader(title = stringResource(R.string.settings_audio))
+            RadbaCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.settings_audio_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Text(
+                    text = state.audioEqStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                RadbaButton(
+                    text = stringResource(R.string.settings_audio_apply),
+                    onClick = { viewModel.applyDialogueAudioPreset() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    style = RadbaButtonStyle.Tonal,
+                )
+                RadbaButton(
+                    text = stringResource(R.string.settings_audio_reset),
+                    onClick = { viewModel.resetAudioEqualizer() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    style = RadbaButtonStyle.Outlined,
+                )
+            }
+        }
+
+        item {
+            SectionHeader(title = stringResource(R.string.settings_brightness))
+            if (state.rootStatus.available != true) {
+                Text(
+                    text = stringResource(R.string.settings_requires_root_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalRadbaExtra.current.warning,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+            RadbaCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (state.errorLog.isEmpty()) {
-                            Text(
-                                text = "Nenhum erro registrado desde a ativação.",
-                                color = GlassColors.sub,
-                                fontSize = 11.sp,
-                            )
-                        } else {
-                            state.errorLog.forEach { entry ->
-                                val count = if (entry.count > 1) " ×${entry.count}" else ""
-                                Text(
-                                    text = "${entry.time}$count · ${entry.text}",
-                                    color = GlassColors.bad,
-                                    fontSize = 11.sp,
-                                )
+                    Text(
+                        text = stringResource(R.string.settings_brightness_virtual),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${state.brightnessPct}%",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                Slider(
+                    value = state.brightnessPct.toFloat(),
+                    onValueChange = { value -> viewModel.setBrightness(value.toInt(), null, true) },
+                    modifier = Modifier.fillMaxWidth(),
+                    valueRange = 10f..100f,
+                    colors = SliderDefaults.colors(activeTrackColor = extra.warning),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_warm_filter),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${state.warmPct}%",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                Slider(
+                    value = state.warmPct.toFloat(),
+                    onValueChange = { value -> viewModel.setBrightness(state.brightnessPct, value.toInt(), true) },
+                    modifier = Modifier.fillMaxWidth(),
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(activeTrackColor = colors.primary),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for ((label, pct, warm) in listOf(
+                        Triple(stringResource(R.string.settings_preset_normal), 100, 0),
+                        Triple(stringResource(R.string.settings_preset_cinema), 65, 0),
+                        Triple(stringResource(R.string.settings_preset_night), 35, 15),
+                        Triple(stringResource(R.string.settings_preset_min), 15, 0),
+                    )) {
+                        FilterChip(
+                            selected = state.brightnessPct == pct && state.warmPct == warm,
+                            onClick = { viewModel.applyBrightnessPreset(pct, warm) },
+                            label = { Text(text = label) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.settings_brightness_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+
+        item {
+            SectionHeader(title = stringResource(R.string.settings_diagnostics))
+            RadbaCard(modifier = Modifier.fillMaxWidth()) {
+                val verboseErrors = prefs.verboseErrors
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_diag_toggle),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = verboseErrors,
+                        onCheckedChange = { viewModel.setVerboseErrors(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = colors.error,
+                            checkedThumbColor = colors.onError,
+                        ),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_diag_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                if (verboseErrors) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_diag_events, state.errorLog.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RadbaButton(
+                            text = stringResource(R.string.settings_diag_clear),
+                            onClick = { viewModel.clearErrorLog() },
+                            style = RadbaButtonStyle.Danger,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    ) {
+                        SelectionContainer {
+                            androidx.compose.foundation.lazy.LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (state.errorLog.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = stringResource(R.string.settings_diag_empty),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                } else {
+                                    items(state.errorLog) { e ->
+                                        val c = if (e.count > 1) " ×${e.count}" else ""
+                                        Text(
+                                            text = "${e.time}$c · ${e.text}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.error,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -353,22 +454,26 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     if (pairDialog) {
         AlertDialog(
             onDismissRequest = { pairDialog = false },
-            title = { Text(text = "Parear (Android 11+)", color = GlassColors.text) },
+            title = { Text(text = stringResource(R.string.settings_pair_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextField(
+                    OutlinedTextField(
                         value = pairAddress,
                         onValueChange = { pairAddress = it },
+                        modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text(text = "Endereço:porta") },
-                        colors = pairingFieldColors(),
+                        label = { Text(text = stringResource(R.string.settings_pair_address)) },
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
-                    TextField(
+                    OutlinedTextField(
                         value = pairCode,
                         onValueChange = { pairCode = it },
+                        modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text(text = "Código") },
-                        colors = pairingFieldColors(),
+                        label = { Text(text = stringResource(R.string.settings_pair_code)) },
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     )
                 }
             },
@@ -378,26 +483,19 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                         viewModel.pair(pairAddress.trim(), pairCode.trim())
                         pairDialog = false
                     },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Parear", color = GlassColors.acc2) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(text = stringResource(R.string.settings_pair_action))
+                }
             },
             dismissButton = {
                 TextButton(
                     onClick = { pairDialog = false },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) { Text(text = "Cancelar", color = GlassColors.sub) }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(text = stringResource(R.string.common_cancel))
+                }
             },
         )
     }
 }
-
-@Composable
-private fun pairingFieldColors() = TextFieldDefaults.colors(
-    focusedContainerColor = GlassColors.glassHi,
-    unfocusedContainerColor = GlassColors.glassHi,
-    focusedTextColor = GlassColors.text,
-    unfocusedTextColor = GlassColors.text,
-    cursorColor = GlassColors.acc,
-    focusedIndicatorColor = GlassColors.acc,
-    unfocusedIndicatorColor = GlassColors.edgeHi,
-)

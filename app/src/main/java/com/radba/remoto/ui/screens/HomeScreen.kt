@@ -14,23 +14,41 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,33 +64,23 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.radba.remoto.MainViewModel
+import com.radba.remoto.R
 import com.radba.remoto.data.ConnectionState
 import com.radba.remoto.data.MirrorState
-import com.radba.remoto.ui.components.GlassButton
-import com.radba.remoto.ui.components.GlassCard
-import com.radba.remoto.ui.components.GlassSlider
-import com.radba.remoto.ui.theme.GlassColors
+import com.radba.remoto.ui.components.RadbaButton
+import com.radba.remoto.ui.components.RadbaButtonStyle
+import com.radba.remoto.ui.components.RadbaCard
+import com.radba.remoto.ui.theme.LocalRadbaExtra
 import com.radba.remoto.util.trunc
 import kotlin.math.roundToInt
-
-private val KEYS = listOf(
-    "↩" to 4,
-    "◀" to 21,
-    "▲" to 19,
-    "▼" to 20,
-    "▶" to 22,
-    "OK" to 23,
-    "⌂" to 3,
-    "≡" to 82,
-    "⏯" to 85,
-    "⏻" to 26,
-)
 
 /**
  * Início: the live mirror plus remote controls.
@@ -81,7 +89,6 @@ private val KEYS = listOf(
  * session can stay alive behind another tab without showing or capturing any
  * controls.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: MainViewModel,
@@ -92,40 +99,50 @@ fun HomeScreen(
     var liveDraft by remember { mutableStateOf("") }
     var controlsExpanded by remember { mutableStateOf(true) }
 
+    val colorScheme = MaterialTheme.colorScheme
+    val extra = LocalRadbaExtra.current
+    val tonalIconButtonColors = IconButtonDefaults.filledTonalIconButtonColors()
+
     val mirrorOn = state.mirrorState == MirrorState.ON
     val waitingFrame = mirrorOn &&
         (state.mirrorFrameAgeMs < 0L || state.mirrorFrameAgeMs > 3_000L)
     val showShot = state.mirrorState == MirrorState.OFF &&
         !state.prefs.mirror && state.screenshot != null
-    val progress = state.mirrorProgress.ifBlank { "Preparando transmissão…" }
+    val progress = state.mirrorProgress.ifBlank { stringResource(R.string.home_stage_preparing) }
 
     val stageMessage = when {
-        state.connection == ConnectionState.DISCONNECTED -> "Projetor desconectado"
+        state.connection == ConnectionState.DISCONNECTED ->
+            stringResource(R.string.home_stage_disconnected)
         state.prefs.mirror && state.mirrorError.isNotBlank() ->
-            "Transmissão melhorada reconectando…\n${trunc(state.mirrorError, 110)}"
-        waitingFrame -> "Aguardando primeiro frame…\n${trunc(progress, 110)}"
+            stringResource(R.string.home_stage_reconnecting, trunc(state.mirrorError, 110))
+        waitingFrame ->
+            stringResource(R.string.home_stage_waiting_frame, trunc(progress, 110))
         mirrorOn -> null
-        state.prefs.mirror -> "Iniciando transmissão melhorada…\n${trunc(progress, 110)}"
+        state.prefs.mirror ->
+            stringResource(R.string.home_stage_starting_mirror, trunc(progress, 110))
         state.screenshot != null -> null
-        else -> state.screenshotStatus.ifBlank { "Aguardando conexão…" }
+        else -> state.screenshotStatus.ifBlank { stringResource(R.string.home_stage_waiting_connection) }
     }
 
     val status = when {
-        state.connection == ConnectionState.DISCONNECTED -> "Desconectado"
-        state.prefs.mirror && state.mirrorError.isNotBlank() -> "Reconectando…"
-        waitingFrame -> "Aguardando primeiro frame…"
-        mirrorOn -> buildString {
-            if (state.mirrorFps >= 1) {
-                append(state.mirrorFps.coerceAtMost(60)).append(" FPS")
-                if (state.mirrorLatencyMs > 0) {
-                    append(" · ").append(state.mirrorLatencyMs).append(" ms")
-                }
+        state.connection == ConnectionState.DISCONNECTED ->
+            stringResource(R.string.home_status_disconnected)
+        state.prefs.mirror && state.mirrorError.isNotBlank() ->
+            stringResource(R.string.home_status_reconnecting)
+        waitingFrame -> stringResource(R.string.home_status_waiting_frame)
+        mirrorOn -> if (state.mirrorFps >= 1) {
+            val fps = state.mirrorFps.coerceAtMost(60)
+            if (state.mirrorLatencyMs > 0) {
+                stringResource(R.string.home_status_fps_ms, fps, state.mirrorLatencyMs)
             } else {
-                append(state.mirrorTier)
+                stringResource(R.string.home_status_fps, fps)
             }
+        } else {
+            state.mirrorTier
         }
-        state.prefs.mirror -> trunc(progress, 52)
-        else -> state.screenshotStatus.ifBlank { "Aguardando…" }
+        state.prefs.mirror ->
+            stringResource(R.string.home_status_starting_mirror, trunc(progress, 52))
+        else -> state.screenshotStatus.ifBlank { stringResource(R.string.home_status_waiting) }
     }
 
     val screenshotBitmap = remember(state.screenshot) { state.screenshot?.asImageBitmap() }
@@ -137,27 +154,31 @@ fun HomeScreen(
             runCatching { viewModel.screenTouch(0, down.position.x, down.position.y) }
             var last = down.position
             while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
+                val event = awaitPointerEvent(PointerEventPass.Initial)
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                change.consume()
-                if (!change.pressed) {
-                    runCatching { viewModel.screenTouch(1, change.position.x, change.position.y) }
+                if (change.pressed) {
+                    val pos = change.position
+                    if ((pos - last).getDistance() >= 0.5f) {
+                        runCatching { viewModel.screenTouch(2, pos.x, pos.y) }
+                        last = pos
+                    }
+                    if (pos != change.previousPosition) change.consume()
+                } else {
+                    val pos = change.position
+                    runCatching { viewModel.screenTouch(1, pos.x, pos.y) }
+                    change.consume()
                     break
-                }
-                if (change.position != last) {
-                    runCatching { viewModel.screenTouch(2, change.position.x, change.position.y) }
-                    last = change.position
                 }
             }
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(GlassColors.bg)) {
+    Column(modifier = Modifier.fillMaxSize().background(colorScheme.background)) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.Black),
+                .background(colorScheme.scrim),
         ) {
             // Render the video at its real aspect ratio, centered, so it is not
             // stretched and the touch mapping (which assumes aspect-fit) matches
@@ -255,7 +276,7 @@ fun HomeScreen(
                 if (showShot && screenshotBitmap != null) {
                     Image(
                         bitmap = screenshotBitmap,
-                        contentDescription = "Captura do projetor",
+                        contentDescription = stringResource(R.string.home_screenshot_desc),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -265,8 +286,8 @@ fun HomeScreen(
             if (stageMessage != null) {
                 Text(
                     text = stageMessage,
-                    color = GlassColors.sub,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(20.dp),
@@ -276,13 +297,10 @@ fun HomeScreen(
 
         if (!showChrome) return@Column
 
-        GlassCard(
-            modifier = Modifier.fillMaxWidth(),
-            corner = 20.dp,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 10.dp,
-                vertical = 6.dp,
-            ),
+        RadbaCard(
+            modifier = Modifier.fillMaxWidth().padding(8.dp),
+            corner = 24.dp,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -291,22 +309,33 @@ fun HomeScreen(
             ) {
                 Text(
                     text = status,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = if (waitingFrame || (state.mirrorError.isNotBlank() && state.prefs.mirror)) {
-                        GlassColors.warn
+                        extra.warning
                     } else {
-                        GlassColors.sub
+                        colorScheme.onSurfaceVariant
                     },
-                    fontSize = 12.sp,
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
-                Text(text = "vol ${state.volumePct}%", color = GlassColors.sub, fontSize = 11.sp)
-                GlassButton(
-                    label = if (controlsExpanded) "⌄" else "⌃",
-                    onClick = { controlsExpanded = !controlsExpanded },
-                    modifier = Modifier.width(52.dp),
-                    compact = true,
+                Text(
+                    text = stringResource(R.string.home_volume_short, state.volumePct),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant,
                 )
+                IconButton(
+                    onClick = { controlsExpanded = !controlsExpanded },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = if (controlsExpanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                        contentDescription = if (controlsExpanded) {
+                            stringResource(R.string.home_collapse_controls)
+                        } else {
+                            stringResource(R.string.home_expand_controls)
+                        },
+                    )
+                }
             }
 
             fun submitLiveEnter() {
@@ -339,31 +368,25 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "AO VIVO",
-                        color = GlassColors.bg,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(GlassColors.acc, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                    TextField(
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colorScheme.primary,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_live_badge),
+                            color = colorScheme.onPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    OutlinedTextField(
                         value = liveDraft,
                         onValueChange = { applyLiveChange(it) },
                         singleLine = true,
-                        placeholder = { Text(text = "Digite ao vivo · cola · Enter envia", color = GlassColors.sub) },
+                        placeholder = { Text(text = stringResource(R.string.home_live_placeholder)) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { submitLiveEnter() }),
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = GlassColors.glassHi,
-                            unfocusedContainerColor = GlassColors.glassHi,
-                            focusedTextColor = GlassColors.text,
-                            unfocusedTextColor = GlassColors.text,
-                            cursorColor = GlassColors.acc,
-                            focusedIndicatorColor = GlassColors.acc,
-                            unfocusedIndicatorColor = Color.Transparent,
-                        ),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
                             .onKeyEvent { event ->
@@ -395,22 +418,27 @@ fun HomeScreen(
                                 }
                             },
                     )
-                    GlassButton(
-                        label = "↵",
+                    IconButton(
                         onClick = { submitLiveEnter() },
-                        modifier = Modifier.width(52.dp),
-                        selected = true,
-                        compact = true,
-                    )
-                    GlassButton(
-                        label = "✕",
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(R.string.home_send_text),
+                        )
+                    }
+                    IconButton(
                         onClick = {
                             liveTextOpen = false
                             liveDraft = ""
                         },
-                        modifier = Modifier.width(52.dp),
-                        compact = true,
-                    )
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.home_close_live_text),
+                        )
+                    }
                 }
             }
 
@@ -418,101 +446,202 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 250.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 6.dp),
+                        .padding(top = 6.dp)
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    FlowRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        for ((glyph, code) in KEYS) {
-                            GlassButton(
-                                label = glyph,
-                                onClick = { viewModel.sendKey(code) },
-                                modifier = Modifier.width(52.dp),
-                                selected = glyph == "OK",
-                                danger = glyph == "⏻",
-                                compact = true,
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                IconButton(
+                                    onClick = { viewModel.sendKey(3) },
+                                    modifier = Modifier.weight(1f).height(56.dp),
+                                    colors = tonalIconButtonColors,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Home,
+                                        contentDescription = stringResource(R.string.home_key_home),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.sendKey(82) },
+                                    modifier = Modifier.weight(1f).height(56.dp),
+                                    colors = tonalIconButtonColors,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Menu,
+                                        contentDescription = stringResource(R.string.home_key_menu),
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                IconButton(
+                                    onClick = { viewModel.sendKey(85) },
+                                    modifier = Modifier.weight(1f).height(56.dp),
+                                    colors = tonalIconButtonColors,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_play_pause),
+                                        contentDescription = stringResource(R.string.home_key_play_pause),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.sendKey(26) },
+                                    modifier = Modifier.weight(1f).height(56.dp),
+                                    colors = tonalIconButtonColors,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_power),
+                                        contentDescription = stringResource(R.string.home_key_power),
+                                        tint = colorScheme.error,
+                                    )
+                                }
+                            }
+                            RadbaButton(
+                                text = stringResource(R.string.home_live_text_button),
+                                onClick = {
+                                    liveTextOpen = !liveTextOpen
+                                    if (liveTextOpen) controlsExpanded = true
+                                },
+                                modifier = Modifier.fillMaxWidth().height(56.dp),
+                                style = if (liveTextOpen) RadbaButtonStyle.Filled else RadbaButtonStyle.Tonal,
                             )
                         }
-                        GlassButton(
-                            label = "⌨ Texto",
-                            onClick = {
-                                liveTextOpen = !liveTextOpen
-                                if (liveTextOpen) controlsExpanded = true
-                            },
-                            modifier = Modifier.width(76.dp),
-                            selected = liveTextOpen,
-                            compact = true,
-                        )
+                        Column(
+                            modifier = Modifier.width(180.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.sendKey(19) },
+                                modifier = Modifier.size(56.dp),
+                                colors = tonalIconButtonColors,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowUp,
+                                    contentDescription = stringResource(R.string.home_key_up),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = { viewModel.sendKey(21) },
+                                    modifier = Modifier.size(56.dp),
+                                    colors = tonalIconButtonColors,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = stringResource(R.string.home_key_left),
+                                    )
+                                }
+                                Button(
+                                    onClick = { viewModel.sendKey(23) },
+                                    modifier = Modifier.size(56.dp),
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    Text(
+                                        text = "OK",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.sendKey(22) },
+                                    modifier = Modifier.size(56.dp),
+                                    colors = tonalIconButtonColors,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.home_key_right),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.sendKey(20) },
+                                modifier = Modifier.size(56.dp),
+                                colors = tonalIconButtonColors,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = stringResource(R.string.home_key_down),
+                                )
+                            }
+                            RadbaButton(
+                                text = stringResource(R.string.home_back),
+                                onClick = { viewModel.sendKey(4) },
+                                modifier = Modifier.fillMaxWidth().height(56.dp),
+                                style = RadbaButtonStyle.Tonal,
+                            )
+                        }
                     }
+
+                    ControlSliderRow(
+                        iconRes = R.drawable.ic_volume,
+                        iconTint = colorScheme.primary,
+                        minusDesc = stringResource(R.string.home_decrease_volume),
+                        plusDesc = stringResource(R.string.home_increase_volume),
+                        value = state.volumePct.toFloat(),
+                        range = 0f..100f,
+                        percentText = "${state.volumePct}%",
+                        onMinus = { viewModel.nudgeVolume(-5) },
+                        onPlus = { viewModel.nudgeVolume(5) },
+                        onChange = { value -> viewModel.setVolumePct(value.roundToInt(), true) },
+                    )
+
+                    ControlSliderRow(
+                        iconRes = R.drawable.ic_brightness,
+                        iconTint = extra.warning,
+                        minusDesc = stringResource(R.string.home_decrease_brightness),
+                        plusDesc = stringResource(R.string.home_increase_brightness),
+                        value = state.brightnessPct.toFloat(),
+                        range = 10f..100f,
+                        percentText = "${state.brightnessPct}%",
+                        onMinus = { viewModel.nudgeBrightness(-5) },
+                        onPlus = { viewModel.nudgeBrightness(5) },
+                        onChange = { value -> viewModel.setBrightness(value.roundToInt(), null, true) },
+                        sliderColors = SliderDefaults.colors(activeTrackColor = extra.warning),
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(text = "🔊", color = GlassColors.acc, fontSize = 14.sp)
-                        GlassButton("−", { viewModel.nudgeVolume(-5) }, modifier = Modifier.width(44.dp), compact = true)
-                        GlassSlider(
-                            value = state.volumePct.toFloat(),
-                            onValueChange = { value -> viewModel.setVolumePct(value.roundToInt(), true) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlassButton("+", { viewModel.nudgeVolume(5) }, modifier = Modifier.width(44.dp), compact = true)
-                        Text(
-                            text = "${state.volumePct}%",
-                            color = GlassColors.text,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.width(42.dp),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(text = "☀", color = GlassColors.warn, fontSize = 14.sp)
-                        GlassButton("−", { viewModel.nudgeBrightness(-5) }, modifier = Modifier.width(44.dp), compact = true)
-                        GlassSlider(
-                            value = state.brightnessPct.toFloat(),
-                            onValueChange = { value -> viewModel.setBrightness(value.roundToInt(), null, true) },
-                            modifier = Modifier.weight(1f),
-                            valueRange = 10f..100f,
-                            accent = GlassColors.warn,
-                        )
-                        GlassButton("+", { viewModel.nudgeBrightness(5) }, modifier = Modifier.width(44.dp), compact = true)
-                        Text(
-                            text = "${state.brightnessPct}%",
-                            color = GlassColors.text,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.width(42.dp),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        GlassButton(
-                            label = if (state.brightnessPct < 100 || state.warmPct > 0) {
-                                "☀ Restaurar 100%"
+                        val nightActive = state.brightnessPct < 100 || state.warmPct > 0
+                        RadbaButton(
+                            text = if (nightActive) {
+                                stringResource(R.string.home_night_restore)
                             } else {
-                                "☾ Madrugada"
+                                stringResource(R.string.home_night_mode)
                             },
                             onClick = { viewModel.toggleNight() },
                             modifier = Modifier.weight(1f),
-                            selected = state.brightnessPct < 100 || state.warmPct > 0,
-                            compact = true,
+                            style = if (nightActive) RadbaButtonStyle.Filled else RadbaButtonStyle.Tonal,
                         )
-                        GlassButton(
-                            label = if (state.blackout) "☀ Acordar tela" else "◼ Tela preta",
+                        RadbaButton(
+                            text = if (state.blackout) {
+                                stringResource(R.string.home_blackout_off)
+                            } else {
+                                stringResource(R.string.home_blackout_on)
+                            },
                             onClick = {
                                 if (state.blackout) {
                                     viewModel.setBlackout(false)
@@ -522,12 +651,81 @@ fun HomeScreen(
                                 }
                             },
                             modifier = Modifier.weight(1f),
-                            danger = state.blackout,
-                            compact = true,
+                            style = if (state.blackout) RadbaButtonStyle.Danger else RadbaButtonStyle.Outlined,
                         )
                     }
                 }
             }
         }
+    }
+}
+
+/** Linha de controle: ícone, remover, slider, adicionar e percentual. */
+@Composable
+private fun ControlSliderRow(
+    iconRes: Int,
+    iconTint: Color,
+    minusDesc: String,
+    plusDesc: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    percentText: String,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+    onChange: (Float) -> Unit,
+    sliderColors: SliderColors? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = iconTint,
+            )
+        }
+        IconButton(
+            onClick = onMinus,
+            modifier = Modifier.size(48.dp),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_remove),
+                contentDescription = minusDesc,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Slider(
+            value = value.coerceIn(range),
+            onValueChange = { newValue -> onChange(newValue.coerceIn(range)) },
+            modifier = Modifier.weight(1f),
+            valueRange = range,
+            colors = sliderColors ?: SliderDefaults.colors(),
+        )
+        IconButton(
+            onClick = onPlus,
+            modifier = Modifier.size(48.dp),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_add),
+                contentDescription = plusDesc,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Text(
+            text = percentText,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(48.dp),
+            textAlign = TextAlign.End,
+            maxLines = 1,
+        )
     }
 }

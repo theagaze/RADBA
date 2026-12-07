@@ -72,7 +72,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private val DISPLAY_SIZE_REGEX = Regex("""(\d+)\s*[xX]\s*(\d+)""")
 
 private const val TOUCH_HOVER = 7
-private const val MIRROR_START_TIMEOUT_MS = 210_000L
+private const val MIRROR_START_TIMEOUT_MS = 45_000L
 private const val MIRROR_NO_FRAME_TIMEOUT_MS = 12_000L
 private const val ERROR_LOG_LIMIT = 40
 
@@ -80,13 +80,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     data class UiState(
         val tab: Tab = Tab.HOME,
         val connection: ConnectionState = ConnectionState.CONNECTING,
-        val connectionText: String = "Conectando…",
+        val connectionText: String = "",
         val prefs: Prefs = Prefs(),
         val favorites: Set<String> = emptySet(),
         val rootStatus: RootStatus = RootStatus(),
         val apps: List<AppInfo> = emptyList(),
         val appsQuery: String = "",
         val appsLoaded: Boolean = false,
+        val filesLoaded: Boolean = false,
+        val audioEqStatus: String = "",
         val processes: List<ProcessInfo> = emptyList(),
         val filesPath: String = "/sdcard",
         val files: List<FileEntry> = emptyList(),
@@ -111,7 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val warmPct: Int = 0,
         val mirrorBusy: Boolean = false,
         val screenshot: Bitmap? = null,
-        val screenshotStatus: String = "Aguardando…",
+        val screenshotStatus: String = "",
         val perf: PerfStats? = null,
         val deviceInfo: DeviceInfo = DeviceInfo(),
         val cpuHistory: List<Float> = emptyList(),
@@ -133,7 +135,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val scrcpy = ScrcpyClient(ctx, adb) { prefsFlow.value }
 
     private val _ui = MutableStateFlow(
-        UiState(prefs = prefsFlow.value, favorites = favoritesFlow.value),
+        UiState(
+            prefs = prefsFlow.value,
+            favorites = favoritesFlow.value,
+            connectionText = str(R.string.connection_connecting),
+            audioEqStatus = str(R.string.vm_audio_default_status),
+            screenshotStatus = str(R.string.vm_screenshot_waiting),
+        ),
     )
     val uiState: StateFlow<UiState> = _ui.asStateFlow()
 
@@ -186,14 +194,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var touchStartMs = 0L
 
+    @Volatile
+    private var appForeground = true
+
     init {
         adb.setHost(prefsFlow.value.host)
         adb.startMonitor(
             viewModelScope,
             controlAlive = { scrcpy.isControlReady() || scrcpy.isReady() },
-        ) { ok ->
-            adb.online.value = ok
-        }
+            onOnlineChange = { ok -> handleOnline(ok) },
+        )
 
         viewModelScope.launch {
             prefsFlow.collect { p ->
@@ -209,9 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             favoritesFlow.collect { values -> _ui.update { it.copy(favorites = values) } }
         }
-        viewModelScope.launch {
-            adb.online.collect { ok -> handleOnline(ok) }
-        }
+        // online changes are delivered by AdbManager monitor callback
         viewModelScope.launch {
             scrcpy.state.collect { scrcpyState ->
                 val mapped = when (scrcpyState) {
@@ -232,7 +240,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             scrcpy.error.collect { error ->
                 if (error.isNotBlank()) {
                     _ui.update { it.copy(mirrorError = error) }
-                    logProblem("espelho: ${trunc(error, 220)}")
+                    logProblem(str(R.string.vm_mirror_error_log, trunc(error, 220)))
                 }
             }
         }
@@ -287,7 +295,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
+    fun onAppBackground() {
+        appForeground = false
+        // Projector can stutter when scrcpy encodes while the phone app is active/backgrounded.
+        // Pause streaming; control-only and connection state remain recoverable on foreground.
+        mirrorAttemptId++
+        mirrorBusySinceMs = 0L
+        mirrorRetryAfterMs = 0L
+        scrcpy.stop()
+        _ui.update {
+            it.copy(
+                mirrorState = MirrorState.OFF,
+                mirrorBusy = false,
+                mirrorProgress = "",
+                mirrorFrameAgeMs = -1L,
+                mirrorError = if (it.prefs.mirror) str(R.string.vm_mirror_paused_background) else it.mirrorError,
+            )
+        }
+    }
+
+    fun onAppForeground() {
+        appForeground = true
+        if (adb.online.value) {
+            mirrorRetryAfterMs = 0L
+            safeLaunch { ensureControlInternal() }
+            if (_ui.value.prefs.mirror) {
+                _ui.update { it.copy(mirrorError = "") }
+                safeLaunch { ensureMirrorInternal() }
+            } else {
+                refreshScreenshot()
+            }
+        }
+    }
+
     // ------------------------------------------------------------ infra --
+
+    private fun str(@androidx.annotation.StringRes id: Int, vararg args: Any): String = ctx.getString(id, *args)
 
     private fun toast(text: String, kind: ToastKind = ToastKind.INFO, logError: Boolean = true) {
         _toasts.tryEmit(ToastMessage(text, kind))
@@ -329,7 +372,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
-            toast("Erro: ${trunc(t.message ?: "falha", 100)}", ToastKind.ERROR)
+            toast(str(R.string.vm_error_prefix, trunc(t.message ?: str(R.string.vm_fallback_failed), 100)), ToastKind.ERROR)
         }
     }
 
@@ -360,10 +403,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun detail(result: ShellResult): String =
-        result.stderr.trim().ifBlank { result.stdout.trim() }.ifBlank { "código ${result.exitCode}" }
+        result.stderr.trim().ifBlank { result.stdout.trim() }.ifBlank { str(R.string.vm_exit_code, result.exitCode) }
 
     private fun failureDetail(error: Throwable?): String =
-        trunc(error?.message?.takeIf { it.isNotBlank() } ?: "sem resposta", 110)
+        trunc(error?.message?.takeIf { it.isNotBlank() } ?: str(R.string.vm_no_response), 110)
 
     private fun shellDetail(result: ShellResult, max: Int = 110): String =
         trunc(detail(result), max)
@@ -371,30 +414,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyReconnectResult(result: Result<Unit>, showMessages: Boolean) {
         if (result.isSuccess) {
             if (showMessages) {
-                note("Conectado a ${adb.host.value}.", ToastKind.OK)
-                toast("Conectado.", ToastKind.OK)
+                note(str(R.string.vm_connected_to, adb.host.value), ToastKind.OK)
+                toast(str(R.string.vm_connected_short), ToastKind.OK)
             }
             handleOnline(true)
         } else {
             val message = result.exceptionOrNull()?.message.orEmpty()
             if (!showMessages) {
-                logProblem("Não conectou em ${adb.host.value}: ${trunc(message.ifBlank { "sem resposta" }, 140)}")
+                logProblem(str(R.string.vm_connect_failed_log, adb.host.value, trunc(message.ifBlank { str(R.string.vm_no_response) }, 140)))
             }
             if (showMessages) {
                 if (message.contains("unauthorized", ignoreCase = true)) {
-                    note("Autorize a depuração na tela do aparelho.", ToastKind.ERROR)
-                    toast("Autorize no aparelho.", ToastKind.ERROR)
+                    note(str(R.string.vm_authorize_device), ToastKind.ERROR)
+                    toast(str(R.string.vm_authorize_toast), ToastKind.ERROR)
                 } else {
                     note(
-                        "Não conectou em ${adb.host.value}: ${trunc(message.ifBlank { "sem resposta" }, 110)} " +
-                            "(no Android 11+ use 'Parear' antes)",
+                        str(
+                            R.string.vm_connect_failed,
+                            adb.host.value,
+                            trunc(message.ifBlank { str(R.string.vm_no_response) }, 110),
+                        ),
                         ToastKind.ERROR,
                     )
-                    toast("Não conectou.", ToastKind.ERROR, logError = false)
+                    toast(str(R.string.vm_connect_failed_toast), ToastKind.ERROR, logError = false)
                 }
             }
             handleOnline(false)
-            _ui.update { it.copy(connection = ConnectionState.DISCONNECTED, connectionText = "Desconectado") }
+            _ui.update { it.copy(connection = ConnectionState.DISCONNECTED, connectionText = str(R.string.connection_disconnected)) }
         }
     }
 
@@ -405,28 +451,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update {
                 it.copy(
                     connection = ConnectionState.CONNECTED,
-                    connectionText = "Conectado a ${adb.host.value}",
+                    connectionText = str(R.string.vm_connection_connected_to, adb.host.value),
                 )
             }
             safeLaunch {
                 // Control-only scrcpy session makes keys fast even before video
                 // is ready; it is independent from the video pipeline.
                 safeLaunch { ensureControlInternal() }
-                val rootJob = safeLaunchJob { refreshRootFeatures() }
-                refreshVolumeInternal()
-                refreshSettingsInternal()
+                safeLaunch { refreshRootFeatures() }
+                safeLaunch { refreshVolumeInternal() }
+                safeLaunch { refreshSettingsInternal() }
                 when (_ui.value.tab) {
                     Tab.APPS -> appsShown()
                     Tab.FILES -> reloadFiles()
                     Tab.PERF -> refreshPerf()
                     else -> Unit
                 }
-                rootJob.join()
                 ensureMirrorInternal()
                 if (!_ui.value.prefs.mirror) refreshScreenshot()
             }
         } else {
-            if (!reconnecting.get()) logProblem("Conexão ADB perdida")
+            if (!reconnecting.get()) logProblem(str(R.string.vm_connection_lost_log))
             scrcpy.stop()
             scrcpy.stopControl()
             scrcpy.resetTier()
@@ -441,7 +486,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update {
                 it.copy(
                     connection = ConnectionState.DISCONNECTED,
-                    connectionText = "Desconectado",
+                    connectionText = str(R.string.connection_disconnected),
                     mirrorState = MirrorState.OFF,
                     mirrorError = "",
                     mirrorProgress = "",
@@ -449,7 +494,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mirrorBusy = false,
                     rootStatus = RootStatus(),
                     screenshot = null,
-                    screenshotStatus = "Desconectado",
+                    screenshotStatus = str(R.string.vm_screenshot_disconnected),
+                    appsLoaded = false,
+                    filesLoaded = false,
+                    apps = emptyList(),
+                    files = emptyList(),
+                    processes = emptyList(),
+                    perf = null,
                 )
             }
         }
@@ -467,11 +518,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.tab != Tab.HOME || mirrorSurfaceToken == null || !scrcpy.surfaceReady.value) return
         when (scrcpy.checkNetworkAdapt()) {
             -1 -> {
-                note("Rede instável: reduzindo para ${scrcpy.currentTier().name}.", ToastKind.INFO)
+                note(str(R.string.vm_network_down, scrcpy.currentTier().name), ToastKind.INFO)
                 restartMirrorInternal(announce = false)
             }
             1 -> {
-                note("Rede estável: subindo para ${scrcpy.currentTier().name}.", ToastKind.INFO)
+                note(str(R.string.vm_network_up, scrcpy.currentTier().name), ToastKind.INFO)
                 restartMirrorInternal(announce = false)
             }
         }
@@ -479,7 +530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun fiveSecondTick() {
         if (!adb.online.value || _ui.value.prefs.mirror || scrcpy.isReady()) return
-        if (_ui.value.tab == Tab.HOME) refreshScreenshot()
+        if (_ui.value.tab == Tab.HOME && appForeground) refreshScreenshot()
     }
 
     // ---------------------------------------------------------- conexao --
@@ -497,10 +548,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reconnect() {
         if (!reconnecting.compareAndSet(false, true)) {
-            note("Já está reconectando…", ToastKind.INFO)
+            note(str(R.string.vm_already_reconnecting), ToastKind.INFO)
             return
         }
-        note("Reconectando ao projetor…", ToastKind.INFO)
+        note(str(R.string.vm_reconnecting_to_projector), ToastKind.INFO)
         safeLaunch {
             try {
                 val result = try {
@@ -510,8 +561,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 applyReconnectResult(result, showMessages = true)
             } catch (t: Throwable) {
-                note("Falha ao reconectar: ${trunc(t.message, 110)}", ToastKind.ERROR)
-                toast("Falha ao reconectar.", ToastKind.ERROR, logError = false)
+                note(str(R.string.vm_reconnect_failed, trunc(t.message, 110)), ToastKind.ERROR)
+                toast(str(R.string.vm_reconnect_failed_toast), ToastKind.ERROR, logError = false)
                 handleOnline(false)
             } finally {
                 reconnecting.set(false)
@@ -523,7 +574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val host = sanitizeHost(raw)
         if (host == null) {
             noteAndToast(
-                "Endereço inválido. Use IP:porta, ex.: 192.168.0.10:5555",
+                str(R.string.vm_invalid_address),
                 ToastKind.ERROR,
             )
             return
@@ -532,7 +583,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefsStore.update { it.copy(host = host) }
             adb.setHost(host)
             _ui.update { it.copy(prefs = it.prefs.copy(host = host)) }
-            note("Endereço salvo: $host. Reconectando…", ToastKind.INFO)
+            note(str(R.string.vm_address_saved_reconnecting, host), ToastKind.INFO)
             reconnect()
         }
     }
@@ -540,12 +591,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pair(pairAddress: String, code: String) {
         val trimmed = pairAddress.trim()
         if (trimmed.isBlank() || code.isBlank()) {
-            noteAndToast("Informe o IP:porta de pareamento e o código.", ToastKind.ERROR)
+            noteAndToast(str(R.string.vm_pair_fill_fields), ToastKind.ERROR)
             return
         }
         val (hostName, port) = splitHost(trimmed)
         val pairHost = "$hostName:$port"
-        note("Pareando com $pairHost…", ToastKind.INFO)
+        note(str(R.string.vm_pairing_with, pairHost), ToastKind.INFO)
         safeLaunch {
             val result = try {
                 adb.pair(pairHost, code.trim())
@@ -556,57 +607,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val connected = try {
                     adb.connect()
                 } catch (_: Throwable) {
-                    Result.failure<Unit>(Throwable("sem resposta"))
+                    Result.failure<Unit>(Throwable(str(R.string.vm_no_response)))
                 }
                 if (connected.isSuccess) {
-                    note("Pareado e conectado em ${adb.host.value}!", ToastKind.OK)
-                    toast("Pareado e conectado em ${adb.host.value}!", ToastKind.OK)
+                    note(str(R.string.vm_paired_connected, adb.host.value), ToastKind.OK)
+                    toast(str(R.string.vm_paired_connected, adb.host.value), ToastKind.OK)
                     handleOnline(true)
                 } else {
                     noteAndToast(
-                        "Pareado! Agora salve o IP:porta principal da Depuração sem fio e clique Reconectar.",
+                        str(R.string.vm_pair_connect_hint),
                         ToastKind.OK,
                     )
                 }
             } else {
-                note("Falha no pareamento: ${trunc(failureDetail(result.exceptionOrNull()), 140)}", ToastKind.ERROR)
-                toast("Falha no pareamento.", ToastKind.ERROR)
+                note(str(R.string.vm_pair_failed_msg, trunc(failureDetail(result.exceptionOrNull()), 140)), ToastKind.ERROR)
+                toast(str(R.string.vm_pair_failed_toast), ToastKind.ERROR)
             }
         }
     }
 
-    fun enableWifiAdb() {
-        note("Ativando ADB Wi-Fi (tcpip 5555)…", ToastKind.INFO)
+    fun setPersistentAdbPort() {
+        note(str(R.string.vm_persistent_port_start), ToastKind.INFO)
         safeLaunch {
-            val rootResult = try {
-                adb.rootShell("setprop service.adb.tcp.port 5555 && stop adbd && start adbd")
-            } catch (t: Throwable) {
-                ShellResult(1, "", t.message ?: "sem resposta")
-            }
-            if (!rootResult.ok) {
-                note(
-                    "USB não encontrado para tcpip 5555: ${trunc(detail(rootResult), 90)}",
-                    ToastKind.ERROR,
-                )
-                toast("Falha ao ativar ADB Wi-Fi.", ToastKind.ERROR)
+            val status = adb.checkRoot()
+            if (status.available != true) {
+                noteAndToast(str(R.string.vm_persistent_port_no_root), ToastKind.ERROR)
                 return@safeLaunch
             }
-            val connected = try {
-                adb.reconnect()
+            // rootShell já emite su -c internamente (AdbManager).
+            val result = try {
+                adb.rootShell("setprop persist.adb.tcp.port 5555 && setprop service.adb.tcp.port 5555 && stop adbd && start adbd")
             } catch (t: Throwable) {
-                Result.failure<Unit>(t)
+                if (t is CancellationException) throw t
+                ShellResult(1, "", t.message ?: str(R.string.vm_no_response))
             }
-            if (connected.isSuccess) {
-                note("ADB Wi-Fi ativo e conectado em ${adb.host.value}. Pode desligar o USB.", ToastKind.OK)
-                toast("ADB Wi-Fi ativo. Pode desligar o USB.", ToastKind.OK)
+            if (!result.ok) {
+                note(str(R.string.vm_persistent_port_failed, shellDetail(result, 140)), ToastKind.ERROR)
+                toast(str(R.string.vm_persistent_port_failed_toast), ToastKind.ERROR)
+                return@safeLaunch
+            }
+            val (hostName, port) = splitHost(prefsFlow.value.host)
+            if (port != 5555) {
+                prefsStore.update { it.copy(host = "$hostName:5555") }
+                adb.setHost("$hostName:5555")
+            }
+            note(str(R.string.vm_persistent_port_ok, adb.host.value), ToastKind.OK)
+            var connected = false
+            for (attempt in 0 until 2) {
+                if (attempt > 0) delay(2_000)
+                connected = try {
+                    adb.reconnect().isSuccess
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    false
+                }
+                if (connected) break
+            }
+            if (connected) {
                 handleOnline(true)
             } else {
-                note(
-                    "tcpip 5555 ok, mas não conectou em ${adb.host.value}: " +
-                        trunc(failureDetail(connected.exceptionOrNull()), 90),
-                    ToastKind.ERROR,
-                )
-                toast("Não conectou.", ToastKind.ERROR)
+                note(str(R.string.vm_persistent_port_reconnect_failed, adb.host.value), ToastKind.ERROR)
                 handleOnline(false)
             }
         }
@@ -673,7 +733,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _ui.update { it.copy(mirrorFrameAgeMs = frameAge) }
         val state = _ui.value
-        if (!state.prefs.mirror) return
+        if (!state.prefs.mirror || !appForeground) return
 
         if (state.mirrorBusy || state.mirrorState == MirrorState.STARTING) {
             val since = mirrorBusySinceMs
@@ -682,7 +742,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mirrorBusySinceMs = 0L
             mirrorRetryAfterMs = now + mirrorBackoffMs()
             scrcpy.stop()
-            val message = "O espelho demorou para iniciar; tentando novamente."
+            val message = str(R.string.vm_mirror_slow_start)
             _ui.update {
                 it.copy(
                     mirrorState = MirrorState.OFF,
@@ -700,7 +760,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val decoderError = scrcpy.decoderError()
             if (decoderError.isNotBlank() && now >= mirrorRetryAfterMs) {
                 mirrorRetryAfterMs = now + 5_000L
-                val message = "Decoder do vídeo falhou; reiniciando…\n${trunc(decoderError, 140)}"
+                val message = str(R.string.vm_mirror_decoder_failed, trunc(decoderError, 140))
                 _ui.update { it.copy(mirrorError = message) }
                 note(message, ToastKind.ERROR)
                 safeLaunch { restartMirrorInternal(announce = false) }
@@ -711,7 +771,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (state.tab != Tab.HOME) return
             if (frameAge > MIRROR_NO_FRAME_TIMEOUT_MS && now >= mirrorRetryAfterMs) {
                 mirrorRetryAfterMs = now + 5_000L
-                noteAndToast("Sem frames no espelho; reiniciando…", ToastKind.ERROR)
+                noteAndToast(str(R.string.vm_mirror_no_frames), ToastKind.ERROR)
                 safeLaunch { restartMirrorInternal(announce = false) }
             }
         }
@@ -719,14 +779,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun ensureMirrorInternal() {
         val state = _ui.value
-        if (!state.prefs.mirror || !adb.online.value) return
+        if (!state.prefs.mirror || !adb.online.value || !appForeground) return
         if (scrcpy.isReady() || state.mirrorBusy) return
         val now = SystemClock.elapsedRealtime()
         if (now < mirrorRetryAfterMs) return
         val attempt = ++mirrorAttemptId
         mirrorBusySinceMs = now
         _ui.update {
-            it.copy(mirrorBusy = true, mirrorError = "", mirrorProgress = "Iniciando transmissão…")
+            it.copy(mirrorBusy = true, mirrorError = "", mirrorProgress = str(R.string.vm_mirror_starting))
         }
         try {
             scrcpy.setDisplayOff(_ui.value.blackout)
@@ -738,17 +798,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_ui.value.blackout) scrcpy.setDisplayPower(false)
             } else {
                 mirrorRetryAfterMs = SystemClock.elapsedRealtime() + mirrorBackoffMs()
-                val reason = scrcpy.error.value.ifBlank { "espelho não iniciou" }
+                val reason = scrcpy.error.value.ifBlank { str(R.string.vm_mirror_not_started_reason) }
                 _ui.update { it.copy(mirrorError = reason, mirrorProgress = "") }
-                note("Espelho: ${trunc(reason, 140)}", ToastKind.ERROR)
+                note(str(R.string.vm_mirror_reason_note, trunc(reason, 140)), ToastKind.ERROR)
             }
             refreshScreenshot()
         } catch (t: Throwable) {
             if (attempt == mirrorAttemptId) {
                 mirrorRetryAfterMs = SystemClock.elapsedRealtime() + mirrorBackoffMs()
-                val reason = trunc(t.message ?: "falha", 140)
+                val reason = trunc(t.message ?: str(R.string.vm_fallback_failed), 140)
                 _ui.update { it.copy(mirrorError = reason, mirrorProgress = "") }
-                note("Espelho: $reason", ToastKind.ERROR)
+                note(str(R.string.vm_mirror_reason_note, reason), ToastKind.ERROR)
             }
         } finally {
             if (attempt == mirrorAttemptId) {
@@ -763,9 +823,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val attempt = ++mirrorAttemptId
         mirrorBusySinceMs = SystemClock.elapsedRealtime()
         _ui.update {
-            it.copy(mirrorBusy = true, mirrorError = "", mirrorProgress = "Reiniciando transmissão…")
+            it.copy(mirrorBusy = true, mirrorError = "", mirrorProgress = str(R.string.vm_mirror_restarting))
         }
-        if (announce) note("Iniciando transmissão melhorada…", ToastKind.INFO)
+        if (announce) note(str(R.string.vm_mirror_starting_improved), ToastKind.INFO)
         try {
             scrcpy.setDisplayOff(_ui.value.blackout)
             scrcpy.stop()
@@ -776,23 +836,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(mirrorError = "", mirrorProgress = "") }
                 if (_ui.value.blackout) scrcpy.setDisplayPower(false)
                 if (announce) {
-                    note("Transmissão melhorada ativa. Veja na tela Início.", ToastKind.OK)
-                    toast("Espelho ativo.", ToastKind.OK)
+                    note(str(R.string.vm_mirror_active_note), ToastKind.OK)
+                    toast(str(R.string.vm_mirror_active_toast), ToastKind.OK)
                 }
             } else {
                 mirrorRetryAfterMs = SystemClock.elapsedRealtime() + mirrorBackoffMs()
-                val reason = scrcpy.error.value.ifBlank { "motivo desconhecido" }
+                val reason = scrcpy.error.value.ifBlank { str(R.string.vm_unknown_reason) }
                 _ui.update { it.copy(mirrorError = reason, mirrorProgress = "") }
-                note("Espelho falhou: ${trunc(reason, 320)}", ToastKind.ERROR)
-                if (announce) toast("Espelho falhou (detalhes em Ajustes).", ToastKind.ERROR, logError = false)
+                note(str(R.string.vm_mirror_failed_note, trunc(reason, 320)), ToastKind.ERROR)
+                if (announce) toast(str(R.string.vm_mirror_failed_detail_toast), ToastKind.ERROR, logError = false)
             }
         } catch (t: Throwable) {
             if (attempt == mirrorAttemptId) {
                 mirrorRetryAfterMs = SystemClock.elapsedRealtime() + mirrorBackoffMs()
                 val reason = trunc(failureDetail(t), 320)
                 _ui.update { it.copy(mirrorError = reason, mirrorProgress = "") }
-                note("Espelho falhou: $reason", ToastKind.ERROR)
-                if (announce) toast("Espelho falhou (detalhes em Ajustes).", ToastKind.ERROR, logError = false)
+                note(str(R.string.vm_mirror_failed_note, reason), ToastKind.ERROR)
+                if (announce) toast(str(R.string.vm_mirror_failed_detail_toast), ToastKind.ERROR, logError = false)
             }
         } finally {
             if (attempt == mirrorAttemptId) {
@@ -805,11 +865,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startMirror() {
         if (!adb.online.value) {
-            noteAndToast("Projetor desconectado. Conecte primeiro.", ToastKind.ERROR)
+            noteAndToast(str(R.string.vm_connect_first), ToastKind.ERROR)
             return
         }
         if (_ui.value.mirrorBusy) {
-            noteAndToast("O espelho já está iniciando…", ToastKind.INFO)
+            noteAndToast(str(R.string.vm_mirror_already_starting), ToastKind.INFO)
             return
         }
         if (!_ui.value.prefs.mirror) {
@@ -840,7 +900,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mirrorFrameAgeMs = -1L,
             )
         }
-        toast("Espelho desligado.", ToastKind.INFO)
+        toast(str(R.string.vm_mirror_disabled_toast), ToastKind.INFO)
         safeLaunch { refreshScreenshot() }
     }
 
@@ -871,7 +931,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val command = "input swipe ${start.first} ${start.second} " +
                         "${end.first} ${end.second} $duration"
                     val result = adb.shell(command)
-                    if (!result.ok) toast("Falha ao enviar toque: ${shellDetail(result, 70)}", ToastKind.ERROR)
+                    if (!result.ok) toast(str(R.string.vm_touch_failed, shellDetail(result, 70)), ToastKind.ERROR)
                 }
             }
         }
@@ -902,13 +962,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendKey(code: Int) {
         if (!adb.online.value) {
-            toast("Projetor desconectado.", ToastKind.ERROR)
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
             return
         }
         if (scrcpy.sendKey(code)) return
         safeLaunch {
             val result = adb.shell("input keyevent $code")
-            if (!result.ok) toast("Falha ao enviar tecla: ${shellDetail(result, 70)}", ToastKind.ERROR)
+            if (!result.ok) toast(str(R.string.vm_key_failed, shellDetail(result, 70)), ToastKind.ERROR)
         }
     }
 
@@ -917,7 +977,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (scrcpy.sendText(text)) return
         safeLaunch {
             val result = adb.shell(inputTextCommand(text))
-            if (!result.ok) toast("Falha ao digitar: ${shellDetail(result, 70)}", ToastKind.ERROR)
+            if (!result.ok) toast(str(R.string.vm_text_failed, shellDetail(result, 70)), ToastKind.ERROR)
         }
     }
 
@@ -930,7 +990,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val captureEnabled = adb.online.value && !_ui.value.prefs.mirror
                 val capture = if (captureEnabled) {
                     runCatching { services.screenshot() }.getOrNull()
-                        ?: ScreenshotResult(null, "captura indisponível")
+                        ?: ScreenshotResult(null, str(R.string.vm_capture_unavailable_lower))
                 } else {
                     ScreenshotResult()
                 }
@@ -941,17 +1001,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     null
                 }
                 if (bitmap == null) {
-                    val detail = capture.reason.ifBlank { "screencap indisponível neste dispositivo" }
+                    val detail = capture.reason.ifBlank { str(R.string.vm_capture_reason_fallback) }
+                    val captureUnavailable = adb.online.value && !_ui.value.prefs.mirror
                     val status = when {
-                        !adb.online.value -> "Desconectado"
-                        _ui.value.prefs.mirror -> "Aguardando espelho…"
-                        else -> "Captura indisponível: $detail (o toque continua ativo)"
+                        !adb.online.value -> str(R.string.vm_screenshot_disconnected)
+                        _ui.value.prefs.mirror -> str(R.string.vm_screenshot_waiting_mirror)
+                        else -> str(R.string.vm_screenshot_unavailable, detail)
                     }
                     _ui.update { it.copy(screenshot = null, screenshotStatus = status) }
-                    if (status.startsWith("Captura indisponível")) logProblem(status)
+                    if (captureUnavailable) logProblem(status)
                 } else {
-                    val status = "Captura " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()) +
-                        " (desativada)"
+                    val status = str(
+                        R.string.vm_screenshot_done_at,
+                        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
+                    )
                     _ui.update { it.copy(screenshot = bitmap, screenshotStatus = status) }
                 }
             } finally {
@@ -982,7 +1045,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         coalesce("volume") {
             val level = volumeLevel(value, _ui.value.volumeMax)
             val ok = runCatching { services.setVolume(level) }.getOrDefault(false)
-            if (!ok) toast("Falha ao ajustar volume.", ToastKind.ERROR)
+            if (!ok) toast(str(R.string.vm_volume_failed), ToastKind.ERROR)
         }
     }
 
@@ -1003,7 +1066,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastVdimErrorMs > 10_000L) {
                     lastVdimErrorMs = now
-                    toast("Brilho virtual: ${trunc(failure.message, 80)}", ToastKind.ERROR)
+                    toast(str(R.string.vm_brightness_failed, trunc(failure.message, 80)), ToastKind.ERROR)
                 }
             }
         }
@@ -1036,7 +1099,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (adb.online.value) {
             applyVdim(nextBright, nextWarm)
         } else if (save) {
-            noteAndToast("Brilho virtual salvo (aplica ao conectar).", ToastKind.INFO)
+            noteAndToast(str(R.string.vm_brightness_saved_offline), ToastKind.INFO)
         }
     }
 
@@ -1106,16 +1169,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val applied = runCatching { applyVideoFixInternal(disable = enabled) }.getOrNull()?.isSuccess == true
             if (applied) {
                 val message = if (enabled) {
-                    "Vídeo corrigido (1008=1 + decoder SW)."
+                    str(R.string.vm_root_video_fixed)
                 } else {
-                    "Vídeo restaurado (1008=0 + decoder HW)."
+                    str(R.string.vm_root_video_restored)
                 }
                 noteAndToast(message, ToastKind.OK)
             } else {
                 prefsStore.update { it.copy(rootFixVideo = previous) }
                 _ui.update { it.copy(prefs = it.prefs.copy(rootFixVideo = previous)) }
-                val message = "Root necessário para ${if (enabled) "corrigir" else "restaurar"} o vídeo."
+                val message = str(
+                    R.string.vm_root_video_needed,
+                    if (enabled) str(R.string.vm_root_fix_verb_correct) else str(R.string.vm_root_fix_verb_restore),
+                )
                 noteAndToast(message, ToastKind.ERROR)
+            }
+        }
+    }
+
+    fun applyDialogueAudioPreset() {
+        if (!adb.online.value) {
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
+            return
+        }
+        _ui.update { it.copy(audioEqStatus = str(R.string.vm_audio_applying_status)) }
+        note(str(R.string.vm_audio_applying_note), ToastKind.INFO)
+        safeLaunch {
+            val result = runCatching { services.applyDialogueAudioPreset() }.getOrElse { Result.failure(it) }
+            if (result.isSuccess) {
+                val detail = result.getOrNull().orEmpty().take(120)
+                _ui.update { it.copy(audioEqStatus = str(R.string.vm_audio_voice_active) + if (detail.isNotBlank()) str(R.string.vm_audio_detail_suffix, detail) else "") }
+                noteAndToast(str(R.string.vm_audio_voice_applied) + if (detail.isNotBlank()) str(R.string.vm_audio_detail_suffix_bracket, detail) else "", ToastKind.OK)
+            } else {
+                val err = trunc(failureDetail(result.exceptionOrNull()), 160)
+                _ui.update { it.copy(audioEqStatus = str(R.string.vm_audio_failed_status)) }
+                noteAndToast(str(R.string.vm_audio_failed, err), ToastKind.ERROR)
+            }
+        }
+    }
+
+    fun resetAudioEqualizer() {
+        if (!adb.online.value) {
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
+            return
+        }
+        _ui.update { it.copy(audioEqStatus = str(R.string.vm_audio_resetting_status)) }
+        note(str(R.string.vm_audio_resetting_note), ToastKind.INFO)
+        safeLaunch {
+            val result = runCatching { services.resetAudioEqualizer() }.getOrElse { Result.failure(it) }
+            if (result.isSuccess) {
+                val detail = result.getOrNull().orEmpty().take(120)
+                _ui.update { it.copy(audioEqStatus = str(R.string.vm_audio_default_status) + if (detail.isNotBlank()) str(R.string.vm_audio_detail_suffix, detail) else "") }
+                noteAndToast(str(R.string.vm_audio_reset_done) + if (detail.isNotBlank()) str(R.string.vm_audio_detail_suffix_bracket, detail) else "", ToastKind.OK)
+            } else {
+                val err = trunc(failureDetail(result.exceptionOrNull()), 160)
+                _ui.update { it.copy(audioEqStatus = str(R.string.vm_audio_reset_failed_status)) }
+                noteAndToast(str(R.string.vm_audio_reset_failed, err), ToastKind.ERROR)
             }
         }
     }
@@ -1183,7 +1291,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBlackout(on: Boolean) {
         if (!adb.online.value) {
-            toast("Projetor desconectado.", ToastKind.ERROR)
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
             return
         }
         scrcpy.setDisplayOff(on)
@@ -1205,11 +1313,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     listOf("b", "c", "s").forEach { kind -> runCatching { pq.set(kind, 0) } }
                 }
                 when {
-                    viaScrcpy -> toast("Tela apagada. Os apps continuam rodando.", ToastKind.OK)
-                    havePq -> toast("Imagem apagada por brilho/contraste (espelho scrcpy inativo).", ToastKind.OK)
+                    viaScrcpy -> toast(str(R.string.vm_blackout_off_toast), ToastKind.OK)
+                    havePq -> toast(str(R.string.vm_blackout_pq_toast), ToastKind.OK)
                     else -> {
                         _ui.update { it.copy(blackout = false) }
-                        toast("Não foi possível apagar a tela.", ToastKind.ERROR)
+                        toast(str(R.string.vm_blackout_failed), ToastKind.ERROR)
                     }
                 }
                 refreshScreenshot()
@@ -1219,7 +1327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             safeLaunch {
                 scrcpy.setDisplayPower(true)
                 pushPicture(prefsFlow.value.base)
-                toast("Tela restaurada.", ToastKind.OK)
+                toast(str(R.string.vm_blackout_restored), ToastKind.OK)
                 refreshScreenshot()
             }
         }
@@ -1292,14 +1400,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadApps() {
         if (!adb.online.value) {
-            toast("Projetor desconectado.", ToastKind.ERROR)
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
             return
         }
         metaGeneration++
         safeLaunch {
             val apps = runCatching { services.listLaunchableApps() }.getOrNull()
             if (apps == null) {
-                toast("Falha ao listar apps.", ToastKind.ERROR)
+                toast(str(R.string.vm_apps_load_failed), ToastKind.ERROR)
                 return@safeLaunch
             }
             _ui.update { it.copy(apps = apps, appsLoaded = true) }
@@ -1308,43 +1416,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun iconCacheFile(pkg: String): File {
+        val dir = File(ctx.filesDir, "app_icons").apply { mkdirs() }
+        return File(dir, pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png")
+    }
+
+    private suspend fun loadCachedIcon(pkg: String): Bitmap? = withContext(Dispatchers.IO) {
+        val f = iconCacheFile(pkg)
+        if (!f.exists()) {
+            val legacy = File(File(ctx.cacheDir, "app_icons"), f.name)
+            if (legacy.exists()) {
+                runCatching {
+                    f.parentFile?.mkdirs()
+                    legacy.inputStream().use { input -> f.outputStream().use { output -> input.copyTo(output) } }
+                }
+            }
+        }
+        if (!f.exists()) return@withContext null
+        runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+    }
+
+    private suspend fun saveIconCache(pkg: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        runCatching {
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+            iconCacheFile(pkg).outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 90, out) }
+            bmp
+        }.getOrNull()
+    }
+
     private suspend fun fetchAppMetadata() {
         if (!adb.online.value || !appMetaBusy.compareAndSet(false, true)) return
         val generation = ++metaGeneration
         try {
             val state = _ui.value
-            val pending = state.apps
-                .filterNot { metaCache.containsKey(it.packageName) }
-                .sortedWith(
-                    compareBy<AppInfo>(
-                        { !(it.running || it.packageName in state.favorites) },
-                        { !(it.running && it.packageName in state.favorites) },
-                        { !it.running },
-                        { it.packageName !in state.favorites },
-                        { it.title.lowercase(Locale.ROOT) },
-                    ),
-                )
-                .map { it.packageName }
-            for (pkg in pending) {
+            val pending = state.apps.sortedWith(
+                compareBy<AppInfo>(
+                    { !(it.running || it.packageName in state.favorites) },
+                    { it.title.lowercase(Locale.ROOT) },
+                ),
+            )
+            for (app in pending) {
                 if (generation != metaGeneration || !adb.online.value) break
-                val meta = runCatching { services.extractAppMeta(pkg) }
-                    .getOrDefault(AppMeta(null, null))
-                metaCache[pkg] = meta
-                val icon = meta.iconBytes?.let { bytes ->
-                    withContext(Dispatchers.IO) {
-                        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                val pkg = app.packageName
+                val cached = metaCache[pkg]
+                var icon = app.icon ?: loadCachedIcon(pkg)
+                var label = app.title
+                if (cached == null || icon == null) {
+                    val meta = runCatching { services.extractAppMeta(pkg) }.getOrDefault(AppMeta(null, null))
+                    metaCache[pkg] = meta
+                    if (!meta.label.isNullOrBlank()) label = meta.label
+                    if (icon == null && meta.iconBytes != null) {
+                        icon = saveIconCache(pkg, meta.iconBytes) ?: icon
                     }
+                } else if (!cached.label.isNullOrBlank()) {
+                    label = cached.label
                 }
-                _ui.update { current ->
-                    current.copy(
-                        apps = current.apps.map { app ->
-                            if (app.packageName != pkg) app
-                            else app.copy(
-                                title = meta.label?.takeIf { it.isNotBlank() } ?: app.title,
-                                icon = icon ?: app.icon,
-                            )
-                        },
-                    )
+                if (icon != app.icon || label != app.title) {
+                    _ui.update { current ->
+                        current.copy(apps = current.apps.map { a -> if (a.packageName == pkg) a.copy(title = label, icon = icon ?: a.icon) else a })
+                    }
                 }
                 yield()
             }
@@ -1365,7 +1495,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         safeLaunch {
             val result = runCatching { adb.shell(command, 120_000L) }.getOrDefault(
-                ShellResult(1, "", "sem resposta"),
+                ShellResult(1, "", str(R.string.vm_no_response)),
             )
             if (result.ok) {
                 toast(okMessage, ToastKind.OK)
@@ -1377,7 +1507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun launchApp(app: AppInfo) {
-        runShellFeedback("am start -n ${shellQuote(app.activity)}", "Abrindo…", "Falha ao abrir.")
+        runShellFeedback("am start -n ${shellQuote(app.activity)}", str(R.string.vm_opening_app), str(R.string.vm_app_open_failed))
     }
 
     fun toggleFavorite(pkg: String) {
@@ -1392,8 +1522,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun forceStopApp(pkg: String) {
         runShellFeedback(
             "am force-stop ${shellQuote(pkg)}",
-            "App parado.",
-            "Falha.",
+            str(R.string.vm_app_stopped),
+            str(R.string.vm_generic_failed),
             after = { refreshProcessesInternal() },
         )
     }
@@ -1401,21 +1531,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun uninstallApp(pkg: String) {
         runShellFeedback(
             "pm uninstall ${shellQuote(pkg)}",
-            "App desinstalado.",
-            "Falha.",
+            str(R.string.vm_app_uninstalled),
+            str(R.string.vm_generic_failed),
             after = { loadApps() },
         )
     }
 
     fun refreshProcesses() {
+        if (!adb.online.value) return
         safeLaunch { refreshProcessesInternal() }
     }
 
     fun killProcess(pid: Int) {
         runShellFeedback(
             "kill -9 $pid",
-            "Encerrado.",
-            "Falha.",
+            str(R.string.vm_process_killed),
+            str(R.string.vm_generic_failed),
             after = { refreshProcessesInternal() },
         )
     }
@@ -1423,10 +1554,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun forceStopPackage(pkg: String) {
         runShellFeedback(
             "am force-stop ${shellQuote(pkg)}",
-            "Parado.",
-            "Falha.",
+            str(R.string.vm_package_stopped),
+            str(R.string.vm_generic_failed),
             after = { refreshProcessesInternal() },
         )
+    }
+
+    fun cleanupMemory() {
+        if (!adb.online.value) {
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
+            return
+        }
+        safeLaunch {
+            toast(str(R.string.vm_cleanup_memory), ToastKind.INFO)
+            val msg = runCatching { services.cleanupMemory() }.getOrElse { str(R.string.vm_cleanup_failed, it.message ?: "") }
+            refreshProcessesInternal()
+            refreshPerf()
+            toast(msg, ToastKind.OK)
+        }
     }
 
     // --------------------------------------------------------------- files --
@@ -1435,11 +1580,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun guardedEntry(entry: FileEntry): String? {
         val path = validRemote(entry.path) ?: run {
-            toast("Essa pasta não pode ser alterada.", ToastKind.ERROR)
+            toast(str(R.string.vm_folder_protected), ToastKind.ERROR)
             return null
         }
         if (isInternalRoot(path)) {
-            toast("Essa pasta não pode ser alterada.", ToastKind.ERROR)
+            toast(str(R.string.vm_folder_protected), ToastKind.ERROR)
             return null
         }
         return path
@@ -1448,7 +1593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setFilesPath(path: String) {
         val normalized = validRemote(path)
         if (normalized == null) {
-            toast("Use apenas a memória interna (/sdcard).", ToastKind.ERROR)
+            toast(str(R.string.vm_use_internal_only), ToastKind.ERROR)
             return
         }
         _ui.update { it.copy(filesPath = normalized) }
@@ -1464,13 +1609,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reloadFiles() {
         if (!adb.online.value) {
-            toast("Projetor desconectado.", ToastKind.ERROR)
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
             return
         }
         val path = validRemote(_ui.value.filesPath) ?: "/sdcard"
         safeLaunch {
             val entries = runCatching { services.listDir(path) }.getOrDefault(emptyList())
-            _ui.update { it.copy(files = entries, filesPath = path) }
+            _ui.update { it.copy(files = entries, filesPath = path, filesLoaded = true) }
         }
     }
 
@@ -1508,38 +1653,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun fileFeedback(result: ShellResult) {
         if (result.ok) {
-            toast("Concluído.", ToastKind.OK)
+            toast(str(R.string.vm_file_done), ToastKind.OK)
             reloadFiles()
         } else {
-            toast("Falhou: ${shellDetail(result)}", ToastKind.ERROR)
+            toast(str(R.string.vm_file_failed, shellDetail(result)), ToastKind.ERROR)
         }
     }
 
     fun uploadFile(uri: Uri) {
         if (!adb.online.value) {
-            toast("Projetor desconectado.", ToastKind.ERROR)
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
             return
         }
         val name = safeFileName(displayName(uri) ?: "arquivo")
         val destination = validRemote("${_ui.value.filesPath.trimEnd('/')}/$name")
         if (destination == null) {
-            toast("Destino inválido (use /sdcard/…).", ToastKind.ERROR)
+            toast(str(R.string.vm_invalid_dest_sdcard), ToastKind.ERROR)
             return
         }
-        toast("Enviando…")
+        toast(str(R.string.vm_sending))
         safeLaunch {
             val local = copyUriToCache(uri, name)
             if (local == null) {
-                toast("Falhou: não foi possível ler o arquivo.", ToastKind.ERROR)
+                toast(str(R.string.vm_read_file_failed), ToastKind.ERROR)
                 return@safeLaunch
             }
             try {
                 val result = runCatching { adb.pushLocalFile(local, destination) }.getOrNull()
                 if (result?.isSuccess == true) {
-                    toast("Concluído.", ToastKind.OK)
+                    toast(str(R.string.vm_file_done), ToastKind.OK)
                     reloadFiles()
                 } else {
-                    toast("Falhou: ${trunc(failureDetail(result?.exceptionOrNull()), 110)}", ToastKind.ERROR)
+                    toast(str(R.string.vm_file_failed, trunc(failureDetail(result?.exceptionOrNull()), 110)), ToastKind.ERROR)
                 }
             } finally {
                 local.delete()
@@ -1550,22 +1695,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadFile(entry: FileEntry, uri: Uri) {
         val path = validRemote(entry.path)
         if (path == null) {
-            toast("Destino inválido (use /sdcard/…).", ToastKind.ERROR)
+            toast(str(R.string.vm_invalid_dest_sdcard), ToastKind.ERROR)
             return
         }
-        toast("Baixando…")
+        toast(str(R.string.vm_downloading))
         safeLaunch {
             val local = File(ctx.cacheDir, "radba-download-${System.currentTimeMillis()}-${safeFileName(entry.name)}")
             try {
                 val pulled = runCatching { adb.pullRemoteFile(path, local) }.getOrNull()
                 if (pulled?.isSuccess != true) {
-                    toast("Falhou: ${trunc(failureDetail(pulled?.exceptionOrNull()), 110)}", ToastKind.ERROR)
+                    toast(str(R.string.vm_file_failed, trunc(failureDetail(pulled?.exceptionOrNull()), 110)), ToastKind.ERROR)
                     return@safeLaunch
                 }
                 if (copyCacheToUri(local, uri)) {
-                    toast("Concluído.", ToastKind.OK)
+                    toast(str(R.string.vm_file_done), ToastKind.OK)
                 } else {
-                    toast("Falhou: não foi possível salvar no destino.", ToastKind.ERROR)
+                    toast(str(R.string.vm_save_dest_failed), ToastKind.ERROR)
                 }
             } finally {
                 local.delete()
@@ -1592,33 +1737,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun installApk(uri: Uri) {
         if (!adb.online.value) {
-            toast("Projetor desconectado.", ToastKind.ERROR)
+            toast(str(R.string.vm_projector_disconnected), ToastKind.ERROR)
             return
         }
-        toast("Instalando…")
+        toast(str(R.string.vm_installing))
         safeLaunch {
             val local = copyUriToCache(uri, "app.apk")
             if (local == null) {
-                toast("Falha na instalação: não foi possível ler o APK.", ToastKind.ERROR)
+                toast(str(R.string.vm_install_failed_read), ToastKind.ERROR)
                 return@safeLaunch
             }
             val remote = "/data/local/tmp/radba-install.apk"
             try {
                 if (!pushApkToTemp(local, remote)) {
-                    toast("Falha na instalação: não foi possível enviar o APK.", ToastKind.ERROR)
+                    toast(str(R.string.vm_install_failed_send), ToastKind.ERROR)
                     return@safeLaunch
                 }
                 val result = runCatching { adb.shell("pm install -r $remote", 900_000L) }.getOrDefault(
-                    ShellResult(1, "", "sem resposta"),
+                    ShellResult(1, "", str(R.string.vm_no_response)),
                 )
                 runCatching { adb.shell("rm -f $remote") }
                 val combined = "${result.stdout}\n${result.stderr}".trim()
                 if (result.ok && (combined.contains("Success", ignoreCase = true) || result.stderr.isBlank())) {
-                    toast("App instalado.", ToastKind.OK)
+                    toast(str(R.string.vm_apk_installed), ToastKind.OK)
                     loadApps()
                 } else {
                     toast(
-                        "Falha na instalação: ${trunc(combined.takeLast(110), 110)}",
+                        str(R.string.vm_install_failed_detail, trunc(combined.takeLast(110), 110)),
                         ToastKind.ERROR,
                     )
                 }
@@ -1634,13 +1779,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (name.isBlank() || name.contains('/')) return
         val destination = validRemote("${path.substringBeforeLast('/')}/$name")
         if (destination == null) {
-            toast("Destino inválido (use /sdcard/…).", ToastKind.ERROR)
+            toast(str(R.string.vm_invalid_dest_sdcard), ToastKind.ERROR)
             return
         }
         safeLaunch {
             val result = runCatching {
                 adb.shell("mv -f ${shellQuote(path)} ${shellQuote(destination)}", 120_000L)
-            }.getOrDefault(ShellResult(1, "", "sem resposta"))
+            }.getOrDefault(ShellResult(1, "", str(R.string.vm_no_response)))
             fileFeedback(result)
         }
     }
@@ -1649,13 +1794,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val path = guardedEntry(entry) ?: return
         val destination = validRemote(target)
         if (destination == null) {
-            toast("Destino inválido (use /sdcard/…).", ToastKind.ERROR)
+            toast(str(R.string.vm_invalid_dest_sdcard), ToastKind.ERROR)
             return
         }
         val command = "${if (move) "mv -f" else "cp -r"} ${shellQuote(path)} ${shellQuote(destination.trimEnd('/') + "/")}"
         safeLaunch {
             val result = runCatching { adb.shell(command, 600_000L) }.getOrDefault(
-                ShellResult(1, "", "sem resposta"),
+                ShellResult(1, "", str(R.string.vm_no_response)),
             )
             fileFeedback(result)
         }
@@ -1669,7 +1814,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val path = guardedEntry(entry) ?: return
         safeLaunch {
             val result = runCatching { adb.shell("rm -rf ${shellQuote(path)}", 300_000L) }.getOrDefault(
-                ShellResult(1, "", "sem resposta"),
+                ShellResult(1, "", str(R.string.vm_no_response)),
             )
             fileFeedback(result)
         }
@@ -1680,16 +1825,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (value.isBlank() || value.contains('/')) return
         val destination = validRemote("${_ui.value.filesPath.trimEnd('/')}/$value")
         if (destination == null) {
-            toast("Destino inválido (use /sdcard/…).", ToastKind.ERROR)
+            toast(str(R.string.vm_invalid_dest_sdcard), ToastKind.ERROR)
             return
         }
         safeLaunch {
             val result = runCatching { adb.shell("mkdir -p ${shellQuote(destination)}", 60_000L) }.getOrDefault(
-                ShellResult(1, "", "sem resposta"),
+                ShellResult(1, "", str(R.string.vm_no_response)),
             )
             fileFeedback(result)
         }
     }
+
 
     // ------------------------------------------------------------ terminal --
 
@@ -1734,7 +1880,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val hostCommand = raw.startsWith("!")
         val body = if (hostCommand) raw.drop(1).trim() else raw
         if (hostCommand) {
-            appendTerminal("! comandos do PC não são suportados no Android.", TerminalKind.ERROR)
+            appendTerminal(str(R.string.vm_terminal_host_unsupported), TerminalKind.ERROR)
             _ui.update { it.copy(terminalBusy = false) }
             return
         }
@@ -1752,7 +1898,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 for (line in lines) {
                     appendTerminal("${'$'} $line", TerminalKind.COMMAND)
                     if (!adb.online.value) {
-                        appendTerminal("Projetor desconectado: sem resposta do adb.", TerminalKind.ERROR)
+                        appendTerminal(str(R.string.vm_terminal_offline), TerminalKind.ERROR)
                         break
                     }
                     val result = try {
@@ -1760,7 +1906,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (t: CancellationException) {
                         throw t
                     } catch (t: Throwable) {
-                        appendTerminal(trunc(t.message ?: "Falha no comando.", 200), TerminalKind.ERROR)
+                        appendTerminal(trunc(t.message ?: str(R.string.vm_terminal_command_failed), 200), TerminalKind.ERROR)
                         break
                     }
                     val output = (result.stdout.trim() + if (result.stderr.isNotBlank()) {

@@ -356,18 +356,21 @@ class ScrcpyClient(
         val px = x.coerceIn(0, width - 1)
         val py = y.coerceIn(0, height - 1)
         val downOrMove = action == ACTION_DOWN || action == ACTION_MOVE
-        val downOrUp = action == ACTION_DOWN || action == ACTION_UP
+        // scrcpy 2.7 inject-touch: type,action,pointerId,px,py,w,h,pressure(u16fp),actionButton,buttons
+        val pressure = if (downOrMove) 0xFFFF else 0
+        val actionButton = if (action == ACTION_DOWN || action == ACTION_UP) AMOTION_BUTTON_PRIMARY else 0
+        val buttons = if (downOrMove) AMOTION_BUTTON_PRIMARY else 0
         val buffer = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN)
         buffer.put(TYPE_TOUCH.toByte())
         buffer.put(action.toByte())
-        buffer.putLong(-1L)
+        buffer.putLong(POINTER_ID_GENERIC_FINGER)
         buffer.putInt(px)
         buffer.putInt(py)
         buffer.putShort(width.coerceAtMost(65_535).toShort())
         buffer.putShort(height.coerceAtMost(65_535).toShort())
-        buffer.putShort((if (downOrMove) 0xFFFF else 0).toShort())
-        buffer.putInt(if (downOrUp) 1 else 0)
-        buffer.putInt(if (downOrMove) 1 else 0)
+        buffer.putShort(pressure.toShort())
+        buffer.putInt(actionButton)
+        buffer.putInt(buttons)
         return enqueue(buffer.array())
     }
 
@@ -926,8 +929,8 @@ class ScrcpyClient(
             .append(" video_codec=h264")
         if (!encoder.isNullOrBlank()) command.append(" video_encoder=").append(encoder)
         command.append(
-            " video_codec_options=i-frame-interval=1 send_frame_meta=true send_codec_meta=true " +
-                "send_device_meta=true send_dummy_byte=true",
+            " video_codec_options=i-frame-interval=1,latency=1,priority=0,repeat-previous-frame-after=100000 " +
+                "send_frame_meta=true send_codec_meta=true send_device_meta=true send_dummy_byte=true",
         )
         return command.toString()
     }
@@ -1147,11 +1150,11 @@ class ScrcpyClient(
             "https://github.com/Genymobile/scrcpy/releases/download/v2.7/scrcpy-server-v2.7"
         const val MIN_JAR_SIZE = 10_000
         const val MAX_LOG_CHARS = 16_384
-        const val SESSION_START_TIMEOUT_MS = 45_000L
-        const val ROOT_FIX_BUDGET_MS = 12_000L
-        const val STREAM_TIMEOUT_MS = 12_000L
+        const val SESSION_START_TIMEOUT_MS = 25_000L
+        const val ROOT_FIX_BUDGET_MS = 4_000L
+        const val STREAM_TIMEOUT_MS = 8_000L
         const val CONTROL_WRITE_TIMEOUT_MS = 3_000L
-        const val FIRST_FRAME_TIMEOUT_MS = 12_000L
+        const val FIRST_FRAME_TIMEOUT_MS = 6_000L
         const val VIDEO_READ_TIMEOUT_MS = 8_000L
         const val MAX_PACKET_SIZE = 8 * 1024 * 1024
         const val H264_FOURCC = 0x6832_3634
@@ -1168,6 +1171,8 @@ class ScrcpyClient(
         const val ACTION_DOWN = 0
         const val ACTION_UP = 1
         const val ACTION_MOVE = 2
+        const val AMOTION_BUTTON_PRIMARY = 1
+        const val POINTER_ID_GENERIC_FINGER = -2L
         val CONFIG_FLAG: Long = 1L shl 63
         val KEY_FLAG: Long = 1L shl 62
         val PTS_MASK: Long = 0x3FFF_FFFF_FFFF_FFFFL

@@ -18,8 +18,7 @@ private val Context.radbaDataStore: DataStore<Preferences> by preferencesDataSto
 
 private object Keys {
     val HOST = stringPreferencesKey("host")
-    val DIM = intPreferencesKey("dim")
-    val MIRROR = booleanPreferencesKey("mirror")
+   val MIRROR = booleanPreferencesKey("mirror")
     val BASE_BRIGHTNESS = intPreferencesKey("base_brightness")
     val BASE_CONTRAST = intPreferencesKey("base_contrast")
     val BASE_SATURATION = intPreferencesKey("base_saturation")
@@ -71,8 +70,7 @@ class AppPreferences(context: Context) {
 
     private fun read(p: Preferences): Prefs = Prefs(
         host = p[Keys.HOST] ?: Prefs().host,
-        dim = p[Keys.DIM] ?: Prefs().dim,
-        mirror = p[Keys.MIRROR] ?: Prefs().mirror,
+       mirror = p[Keys.MIRROR] ?: Prefs().mirror,
         base = PictureBase(
             brightness = p[Keys.BASE_BRIGHTNESS] ?: 50,
             contrast = p[Keys.BASE_CONTRAST] ?: 50,
@@ -89,8 +87,7 @@ class AppPreferences(context: Context) {
 
     private fun write(p: MutablePreferences, prefs: Prefs) {
         p[Keys.HOST] = prefs.host
-        p[Keys.DIM] = prefs.dim
-        p[Keys.MIRROR] = prefs.mirror
+       p[Keys.MIRROR] = prefs.mirror
         p[Keys.BASE_BRIGHTNESS] = prefs.base.brightness
         p[Keys.BASE_CONTRAST] = prefs.base.contrast
         p[Keys.BASE_SATURATION] = prefs.base.saturation
@@ -114,8 +111,7 @@ class AppPreferences(context: Context) {
     }
 
     private fun Prefs.validated(): Prefs = copy(
-        dim = dim.coerceIn(0, 100),
-        base = base.copy(
+       base = base.copy(
             brightness = base.brightness.coerceIn(0, 100),
             contrast = base.contrast.coerceIn(0, 100),
             saturation = base.saturation.coerceIn(0, 100),

@@ -27,11 +27,6 @@ fun human(bytes: Number): String {
     else String.format(Locale.US, "%.1f %s", n, units[index])
 }
 
-fun mmss(seconds: Double): String {
-    val total = maxOf(0, seconds.toInt())
-    return String.format(Locale.US, "%02d:%02d", total / 60, total % 60)
-}
-
 fun shellQuote(value: Any?): String = "'" + value.toString().replace("'", "'\\''") + "'"
 
 fun inputTextCommand(text: String): String = "input text ${shellQuote(text.replace(" ", "%s"))}"
@@ -83,10 +78,10 @@ data class VideoTier(
 )
 
 val VIDEO_TIERS: List<VideoTier> = listOf(
-    VideoTier("60 FPS Fluido", 960, 60, 3_500_000, 960, 540),
-    VideoTier("60 FPS Eco", 854, 60, 2_400_000, 854, 480),
-    VideoTier("45 FPS Rede", 768, 45, 1_800_000, 768, 432),
-    VideoTier("30 FPS Estável", 640, 30, 1_200_000, 640, 360),
+    VideoTier("60 FPS Rápido", 960, 60, 4_000_000, 960, 540),
+    VideoTier("50 FPS Equilíbrio", 854, 50, 3_000_000, 854, 480),
+    VideoTier("40 FPS Rede", 800, 40, 2_200_000, 800, 450),
+    VideoTier("30 FPS Estável", 720, 30, 1_600_000, 720, 404),
 )
 
 /** The new version always tries the default encoder first, then software fallbacks. */
