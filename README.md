@@ -1,68 +1,68 @@
 ﻿# RADBA
 
-Controle o seu projetor ou Android TV pelo celular, pelo Wi-Fi — sem precisar instalar nada no aparelho.
+Control your projector or Android TV from your phone over Wi-Fi — no app needed on the projector.
 
-Com o RADBA você vê a tela do projetor ao vivo no celular, usa botões de controle, digita pelo teclado do celular, abre aplicativos, mexe nos arquivos e acompanha como o aparelho está funcionando.
+With RADBA you can see the projector screen live on your phone, use it like a remote, type from your phone keyboard, open apps, manage files, and check how the device is doing.
 
-[⬇️ Baixar a versão mais recente](https://github.com/theagaze/RADBA/releases/latest) (arquivo **RADBA-2.8.apk**) · Funciona em celulares com Android 7.0 ou superior
+[⬇️ Download the latest version](https://github.com/theagaze/RADBA/releases/latest) (file: **RADBA-2.8.apk**) · Works on Android 7.0+ phones
 
-## Para que serve
+## What it’s for
 
-Muitos projetores e TVs Android vêm com controle remoto ruim, sem teclado e travando. O RADBA transforma o seu celular no controle completo do aparelho: você vê a tela ao vivo, navega pelos menus, digita com facilidade e cuida do aparelho, tudo pela sua rede Wi-Fi. Nada precisa ser instalado no projetor/TV.
+A lot of cheap projectors and Android TVs come with a clunky remote, no keyboard, and random lag. RADBA turns your phone into a simple, full remote for them: live screen view, navigation buttons, easy typing, app and file control, and device health — all over your local Wi-Fi. Nothing needs to be installed on the projector or TV.
 
-## O que dá para fazer
+## What you can do
 
-- **Início** — ver a tela do projetor ao vivo no celular; botões de controle (setas, OK, Voltar, Início, Menu e pausar/continuar); digitar texto pelo celular; controlar volume e brilho (com modo noite); atalhos dos seus apps favoritos; apagar e acordar a tela.
-- **Apps** — ver os aplicativos instalados, abrir, marcar favoritos, organizar a lista, forçar parada e desinstalar.
-- **Arquivos** — ver as pastas do aparelho, enviar e receber arquivos entre o celular e o projetor, criar pasta, renomear, copiar, mover, apagar e instalar aplicativos (APK).
-- **Desempenho** — ver como o aparelho está: uso do processador, memória, espaço livre, informações do aparelho e aplicativos em execução; também dá para liberar memória.
-- **Vida útil** — cuidados para o projetor durar mais: ajustar a luz da tela, proteger do calor, reduzir esforço do aparelho, ver horas de uso e limpar apps em segundo plano com segurança. Alguns desses recursos pedem permissão avançada no projetor (opcional).
-- **Imagem** — ajustar brilho, cores, contraste e filtro quente/modo confortável para os olhos. Alguns ajustes pedem permissão avançada no projetor (opcional).
-- **Ajustes** — conectar e parear com o projetor, escolher a qualidade da imagem ao vivo, correções de imagem e um registro de erros para ajudar no diagnóstico (com opção de copiar/compartilhar).
-- **Terminal** — área de comandos avançados para quem precisa.
-- **Idiomas** — português, inglês, espanhol e alemão (acompanha o idioma do celular).
+- **Home** — see the projector screen live on your phone; use on-screen controls (arrows, OK, Back, Home, Menu, play/pause); type from your phone; control volume and brightness (including a night mode); quick shortcuts to your favorite apps; turn the screen off and back on.
+- **Apps** — browse installed apps, open them, mark favorites, reorder your favorites, force stop, or uninstall.
+- **Files** — browse the device storage, send and receive files between your phone and the projector, create folders, rename, copy, move, delete, and install app files (APK).
+- **Performance** — see how the device is doing (processor, memory, storage, device info, running apps) and free up memory when needed.
+- **Lifespan** — tools to help your projector last longer: adjust the screen light, protect it from heat, reduce strain, see usage hours, and safely clean background apps. Some of these options need extra permission on the projector (optional).
+- **Image** — adjust brightness, colors, contrast, and a warm/comfort filter. Some options need extra permission on the projector (optional).
+- **Settings** — connect and pair with the projector, choose live picture quality, image fixes, and an error log you can copy/share to help with troubleshooting.
+- **Terminal** — an advanced command area for people who need it.
+- **Languages** — Portuguese, English, Spanish, and German (follows your phone language).
 
-> A maior parte funciona sem nenhuma configuração especial. Algumas opções avançadas pedem permissão avançada no projetor (opcional).
+> Most things work out of the box. A few advanced options ask for extra permission on the projector (optional).
 
-## Como conectar no projetor ou TV Android
+## How to connect to your projector or Android TV
 
-**Antes de começar:** deixe o celular e o projetor/TV na **mesma rede Wi-Fi** e instale o RADBA no celular.
+**Before you start:** make sure your phone and the projector/TV are on the **same Wi-Fi network**, and install RADBA on your phone.
 
-### Android 11 ou mais novo (recomendado)
+### Android 11 or newer (recommended)
 
-1. No projetor/TV, abra as **Opções do desenvolvedor** e ative a **Depuração sem fio**.
-   - Dica para liberar as opções do desenvolvedor: em **Ajustes > Preferências do dispositivo > Sobre**, toque **7 vezes** em **Compilação**.
-2. Toque em **Parear dispositivo com código de pareamento**. Vai aparecer um endereço e um código de 6 números.
-3. No RADBA, vá em **Mais > Ajustes > Parear**, digite o endereço e o código e toque em **Parear**.
-4. Volte na tela de depuração sem fio do projetor e veja o **endereço principal** que aparece lá.
-5. No RADBA, coloque esse endereço em Ajustes, toque em **Salvar** e depois em **Reconectar**.
-6. Se aparecer um pedido de permissão na tela do projetor/TV, aceite.
+1. On the projector/TV, open **Developer options** and turn on **Wireless debugging**.
+   - Tip to unlock Developer options: go to **Settings > Device Preferences > About** and tap **Build** **7 times**.
+2. Tap **Pair device with pairing code**. You’ll see an address and a 6-digit code.
+3. In RADBA, go to **More > Settings > Pair**, enter the address and code, then tap **Pair**.
+4. Back on the projector’s wireless debugging screen, note the **main address** shown there.
+5. In RADBA, enter that address in Settings, tap **Save**, then **Reconnect**.
+6. If the projector/TV asks to allow the connection, accept it.
 
-Pronto: a aba **Início** mostra a tela ao vivo.
+That’s it — the **Home** tab will show the live screen.
 
-### Aparelhos mais antigos
+### Older devices
 
-1. Ative a depuração nas opções do desenvolvedor do projetor/TV.
-2. No RADBA, coloque o endereço do aparelho (o que aparece na tela dele) e toque em **Salvar/Reconectar**. Se aparecer um pedido na tela, aceite.
+1. Turn on debugging in the projector/TV developer options.
+2. In RADBA, enter the device address shown on the projector and tap **Save/Reconnect**. If a prompt appears on the device, accept it.
 
-### Se não conectar
+### If it won’t connect
 
-- Confira se o celular e o projetor estão na **mesma rede Wi-Fi**.
-- Veja se o pedido de permissão foi aceito **na tela do projetor/TV**.
-- O endereço do aparelho pode mudar. Confira o endereço na tela do projetor e toque em **Reconectar**.
-- Dica: fixar o endereço do projetor no roteador ajuda a não precisar digitar de novo.
+- Make sure both devices are on the **same Wi-Fi network**.
+- Check that you accepted the permission prompt **on the projector/TV screen**.
+- The device address can change. Check the address on the projector and tap **Reconnect**.
+- Tip: setting a fixed address for the projector in your router can save you from retyping it.
 
 ## Download
 
-Baixe a versão mais recente na página de [Releases](https://github.com/theagaze/RADBA/releases/latest) (arquivo **RADBA-2.8.apk**), passe para o celular e abra para instalar.
+Get the latest version from the [Releases](https://github.com/theagaze/RADBA/releases/latest) page (file: **RADBA-2.8.apk**), copy it to your phone, and open it to install.
 
-## Projetos usados (créditos)
+## Credits
 
-- [scrcpy](https://github.com/Genymobile/scrcpy) — espelhamento e controle da tela
-- [libadb-android](https://github.com/MuntashirAkon/libadb-android) — conexão com o aparelho
-- [sun-security-android](https://github.com/MuntashirAkon/sun-security-android) — suporte de segurança da conexão
-- [Conscrypt](https://github.com/google/conscrypt) — segurança usada no pareamento
-- [AndroidX Compose e Material 3](https://github.com/androidx/androidx) — interface do app
-- [Kotlin Coroutines](https://github.com/Kotlin/kotlinx.coroutines) — tarefas em segundo plano
-- [Poppins](https://github.com/google/fonts/tree/main/ofl/poppins) — fonte do app (Indian Type Foundry, via Google Fonts)
-- [MaterialYouNewTab](https://github.com/prem-k-r/MaterialYouNewTab) — referência visual de cores
+- [scrcpy](https://github.com/Genymobile/scrcpy) — screen mirroring and control
+- [libadb-android](https://github.com/MuntashirAkon/libadb-android) — device connection
+- [sun-security-android](https://github.com/MuntashirAkon/sun-security-android) — connection security support
+- [Conscrypt](https://github.com/google/conscrypt) — security used for pairing
+- [AndroidX Compose and Material 3](https://github.com/androidx/androidx) — app interface
+- [Kotlin Coroutines](https://github.com/Kotlin/kotlinx.coroutines) — background tasks
+- [Poppins](https://github.com/google/fonts/tree/main/ofl/poppins) — app font (Indian Type Foundry, via Google Fonts)
+- [MaterialYouNewTab](https://github.com/prem-k-r/MaterialYouNewTab) — color/theme inspiration
