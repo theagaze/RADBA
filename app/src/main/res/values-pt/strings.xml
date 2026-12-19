@@ -154,7 +154,7 @@
     <string name="settings_pair_android11">Parear (Android 11+)</string>
     <string name="settings_persistent_port">Manter conexão após reiniciar</string>
     <string name="settings_persistent_port_desc">Mantém a conexão pronta mesmo depois de reiniciar o projetor. Precisa de permissão avançada no projetor (opcional).</string>
-    <string name="settings_persistent_port_cmd"></string>
+    <string name="settings_persistent_port_cmd">Não é necessário</string>
     <string name="settings_live_mirror">Espelhamento ao vivo</string>
     <string name="settings_live_mirror_desc">A qualidade se ajusta sozinha conforme a rede. Quando desligado, usa capturas periódicas.</string>
     <string name="settings_active_profile">Qualidade atual: %1$s</string>

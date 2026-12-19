@@ -154,7 +154,7 @@
     <string name="settings_pair_android11">Pair (Android 11+)</string>
     <string name="settings_persistent_port">Keep connection after restart</string>
     <string name="settings_persistent_port_desc">Keeps the connection ready even after the projector restarts. Needs advanced access on the projector (optional).</string>
-    <string name="settings_persistent_port_cmd"></string>
+    <string name="settings_persistent_port_cmd">Not needed</string>
     <string name="settings_live_mirror">Live mirroring</string>
     <string name="settings_live_mirror_desc">Quality adjusts automatically based on your network. When off, it uses periodic snapshots.</string>
     <string name="settings_active_profile">Current quality: %1$s</string>

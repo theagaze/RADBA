@@ -154,7 +154,7 @@
     <string name="settings_pair_android11">Koppeln (Android 11+)</string>
     <string name="settings_persistent_port">Verbindung nach Neustart behalten</string>
     <string name="settings_persistent_port_desc">Hält die Verbindung bereit, auch nach einem Neustart des Projektors. Benötigt erweiterten Zugriff auf dem Projektor (optional).</string>
-    <string name="settings_persistent_port_cmd"></string>
+    <string name="settings_persistent_port_cmd">Nicht nötig</string>
     <string name="settings_live_mirror">Live-Spiegelung</string>
     <string name="settings_live_mirror_desc">Die Qualität passt sich automatisch dem Netzwerk an. Wenn aus, werden regelmäßige Aufnahmen genutzt.</string>
     <string name="settings_active_profile">Aktuelle Qualität: %1$s</string>
