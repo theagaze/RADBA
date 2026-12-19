@@ -22,7 +22,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,12 +48,19 @@ import com.radba.remoto.MainViewModel
 import com.radba.remoto.R
 import com.radba.remoto.data.FileEntry
 import com.radba.remoto.ui.components.EmptyState
+import com.radba.remoto.ui.components.FitText
 import com.radba.remoto.ui.components.RadbaButton
 import com.radba.remoto.ui.components.RadbaButtonStyle
 import com.radba.remoto.ui.components.RadbaCard
 import com.radba.remoto.ui.components.RadbaSheet
 import com.radba.remoto.util.human
 import com.radba.remoto.util.palette
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 
 private enum class TextOpKind { RENAME, COPY, MOVE }
 
@@ -126,13 +135,61 @@ fun FilesScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
             modifier = Modifier.padding(vertical = 6.dp),
         )
 
+        state.transfer?.let { transfer ->
+            RadbaCard(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                corner = 16.dp,
+                contentPadding = PaddingValues(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        FitText(
+                            text = transfer.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (transfer.fraction >= 0f) {
+                            LinearProgressIndicator(
+                                progress = { transfer.fraction },
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { viewModel.cancelTransfer() },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(text = stringResource(R.string.transfer_cancel))
+                    }
+                }
+            }
+        }
+
         if (state.files.isEmpty()) {
-            EmptyState(
-                icon = Icons.AutoMirrored.Filled.List,
-                title = stringResource(R.string.files_empty_title),
-                message = state.filesPath,
+            AnimatedVisibility(
+                visible = true,
                 modifier = Modifier.weight(1f),
-            )
+                enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(160)),
+            ) {
+                if (!state.filesLoaded) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    EmptyState(
+                        icon = Icons.AutoMirrored.Filled.List,
+                        title = stringResource(R.string.files_empty_title),
+                        message = state.filesPath,
+                    )
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -432,11 +489,10 @@ private fun FileRow(entry: FileEntry, onClick: () -> Unit) {
                 }
             }
             Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(
+                FitText(
                     text = entry.name,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
                 )
                 Text(
                     text = sub,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,6 +26,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import com.radba.remoto.MainViewModel
 import com.radba.remoto.R
 import com.radba.remoto.data.ConnectionState
+import com.radba.remoto.data.ProcessInfo
+import com.radba.remoto.ui.components.FitText
 import com.radba.remoto.ui.components.MetricGraph
 import com.radba.remoto.ui.components.RadbaButton
 import com.radba.remoto.ui.components.RadbaButtonStyle
@@ -72,6 +76,7 @@ private fun pctText(value: Float?): String = if (value == null) "--%" else "${va
 fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     var processesSheet by remember { mutableStateOf(false) }
     var sortCpu by rememberSaveable { mutableStateOf(true) }
+    var pendingKill by remember { mutableStateOf<ProcessInfo?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshPerf()
@@ -216,6 +221,12 @@ fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                     accent = ramColor,
                     modifier = Modifier.padding(top = 10.dp),
                 )
+                RadbaButton(
+                    text = stringResource(R.string.perf_clean_memory),
+                    onClick = { viewModel.cleanupMemory() },
+                    style = RadbaButtonStyle.Outlined,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
             }
         }
 
@@ -319,7 +330,7 @@ fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                         onClick = { sortCpu = true },
                         icon = {},
                     ) {
-                        Text(text = stringResource(R.string.perf_sort_cpu))
+                        FitText(text = stringResource(R.string.perf_sort_cpu))
                     }
                     SegmentedButton(
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
@@ -327,7 +338,7 @@ fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                         onClick = { sortCpu = false },
                         icon = {},
                     ) {
-                        Text(text = stringResource(R.string.perf_sort_ram))
+                        FitText(text = stringResource(R.string.perf_sort_ram))
                     }
                 }
                 val ordenados = (
@@ -344,10 +355,9 @@ fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                FitText(
                                     text = p.name,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
                                 )
                                 Text(
                                     text = stringResource(
@@ -361,7 +371,7 @@ fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                                 )
                             }
                             IconButton(
-                                onClick = { viewModel.killProcess(p.pid) },
+                                onClick = { pendingKill = p },
                                 modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
@@ -374,5 +384,28 @@ fun PerfScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                 }
             }
         }
+    }
+
+    pendingKill?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingKill = null },
+            title = { Text(stringResource(R.string.perf_kill_process)) },
+            text = { Text(stringResource(R.string.perf_kill_confirm, target.name, target.pid)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.killProcess(target.pid)
+                        pendingKill = null
+                    },
+                ) {
+                    Text(stringResource(R.string.perf_kill_process))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingKill = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 }

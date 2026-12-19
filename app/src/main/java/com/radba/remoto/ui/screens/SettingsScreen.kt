@@ -1,5 +1,6 @@
-package com.radba.remoto.ui.screens
+﻿package com.radba.remoto.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,13 +8,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,12 +33,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -40,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.radba.remoto.MainViewModel
 import com.radba.remoto.R
 import com.radba.remoto.data.ToastKind
+import com.radba.remoto.ui.components.FitText
 import com.radba.remoto.ui.components.RadbaButton
 import com.radba.remoto.ui.components.RadbaButtonStyle
 import com.radba.remoto.ui.components.RadbaCard
@@ -47,10 +62,29 @@ import com.radba.remoto.ui.components.SectionHeader
 import com.radba.remoto.ui.components.StatusChip
 import com.radba.remoto.ui.components.StatusKind
 import com.radba.remoto.ui.theme.LocalRadbaExtra
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     val prefs = state.prefs
+    val mirrorStats by viewModel.mirrorStatsUi.collectAsState()
+    val clipboard = LocalClipboardManager.current
+    val diagContext = LocalContext.current
+    val diagText = androidx.compose.runtime.remember(
+        state.errorLog, state.deviceInfo, mirrorStats, state.volumePct,
+        state.brightnessPct, state.warmPct, state.contrastPct, state.saturationPct,
+        state.prefs.mirrorTierPin, state.prefs.host, state.connectionText,
+    ) {
+        buildString {
+            append("RADBA diagnostics\n")
+            append("host=${state.prefs.host} connection=${state.connectionText}\n")
+            append("device=${state.deviceInfo.brand} ${state.deviceInfo.manuf} ${state.deviceInfo.model} android=${state.deviceInfo.android}\n")
+            append("mirror=${state.prefs.mirror} tier=${mirrorStats.tierName} fps=${mirrorStats.fps} latencyMs=${mirrorStats.pipeMs}\n")
+            append("volume=${state.volumePct}% brightness=${state.brightnessPct}% warm=${state.warmPct}% contrast=${state.contrastPct}% saturation=${state.saturationPct}% tierPin=${state.prefs.mirrorTierPin}\n")
+            append("errors=${state.errorLog.size}\n")
+            state.errorLog.forEach { append("${it.time} x${it.count} ${it.text}\n") }
+        }
+    }
     var hostDraft by remember { mutableStateOf(prefs.host) }
     LaunchedEffect(prefs.host) { hostDraft = prefs.host }
 
@@ -154,14 +188,7 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
-                SelectionContainer {
-                    Text(
-                        text = stringResource(R.string.settings_persistent_port_cmd),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
+                // technical command hidden for simplicity
             }
         }
 
@@ -192,9 +219,9 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                 Text(
                     text = stringResource(
                         R.string.settings_active_profile,
-                        state.mirrorTier,
-                        state.mirrorFps,
-                        state.mirrorLatencyMs,
+                        mirrorStats.tierName,
+                        mirrorStats.fps,
+                        mirrorStats.pipeMs,
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.primary,
@@ -205,6 +232,37 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                     onClick = { viewModel.startMirror() },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     style = RadbaButtonStyle.Filled,
+                )
+                Text(
+                    text = stringResource(R.string.settings_tier),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val autoLabel = stringResource(R.string.settings_tier_auto)
+                    for ((pin, label) in listOf(
+                        -1 to autoLabel,
+                        0 to stringResource(R.string.tier_fast),
+                        1 to stringResource(R.string.tier_balanced),
+                        2 to stringResource(R.string.tier_network),
+                        3 to stringResource(R.string.tier_stable),
+                    )) {
+                        FilterChip(
+                            selected = prefs.mirrorTierPin == pin,
+                            onClick = { viewModel.setMirrorTierPin(pin) },
+                            label = { FitText(text = label) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.settings_tier_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
@@ -255,111 +313,36 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
-            }
-        }
-
-        item {
-            SectionHeader(title = stringResource(R.string.settings_audio))
-            RadbaCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(R.string.settings_audio_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                Text(
-                    text = state.audioEqStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                RadbaButton(
-                    text = stringResource(R.string.settings_audio_apply),
-                    onClick = { viewModel.applyDialogueAudioPreset() },
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                    style = RadbaButtonStyle.Tonal,
-                )
-                RadbaButton(
-                    text = stringResource(R.string.settings_audio_reset),
-                    onClick = { viewModel.resetAudioEqualizer() },
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    style = RadbaButtonStyle.Outlined,
-                )
-            }
-        }
-
-        item {
-            SectionHeader(title = stringResource(R.string.settings_brightness))
-            if (state.rootStatus.available != true) {
-                Text(
-                    text = stringResource(R.string.settings_requires_root_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalRadbaExtra.current.warning,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
-            RadbaCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(R.string.settings_brightness_virtual),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${state.brightnessPct}%",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-                Slider(
-                    value = state.brightnessPct.toFloat(),
-                    onValueChange = { value -> viewModel.setBrightness(value.toInt(), null, true) },
-                    modifier = Modifier.fillMaxWidth(),
-                    valueRange = 10f..100f,
-                    colors = SliderDefaults.colors(activeTrackColor = extra.warning),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_warm_filter),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${state.warmPct}%",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-                Slider(
-                    value = state.warmPct.toFloat(),
-                    onValueChange = { value -> viewModel.setBrightness(state.brightnessPct, value.toInt(), true) },
-                    modifier = Modifier.fillMaxWidth(),
-                    valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(activeTrackColor = colors.primary),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for ((label, pct, warm) in listOf(
-                        Triple(stringResource(R.string.settings_preset_normal), 100, 0),
-                        Triple(stringResource(R.string.settings_preset_cinema), 65, 0),
-                        Triple(stringResource(R.string.settings_preset_night), 35, 15),
-                        Triple(stringResource(R.string.settings_preset_min), 15, 0),
-                    )) {
-                        FilterChip(
-                            selected = state.brightnessPct == pct && state.warmPct == warm,
-                            onClick = { viewModel.applyBrightnessPreset(pct, warm) },
-                            label = { Text(text = label) },
-                            modifier = Modifier.weight(1f),
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_root_swdecode),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_root_swdecode_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
                         )
                     }
+                    Switch(
+                        checked = prefs.rootFixSoftwareDecode,
+                        onCheckedChange = { viewModel.setRootFixSoftware(it) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
                 }
                 Text(
-                    text = stringResource(R.string.settings_brightness_desc),
+                    text = stringResource(
+                        R.string.settings_overlays_state,
+                        when (state.overlaysDisabled) {
+                            true -> stringResource(R.string.settings_overlays_off)
+                            false -> stringResource(R.string.settings_overlays_on)
+                            null -> stringResource(R.string.settings_root_checking)
+                        },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
@@ -410,6 +393,37 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                             text = stringResource(R.string.settings_diag_clear),
                             onClick = { viewModel.clearErrorLog() },
                             style = RadbaButtonStyle.Danger,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RadbaButton(
+                            text = stringResource(R.string.settings_diag_copy),
+                            onClick = {
+                                clipboard.setText(AnnotatedString(diagText))
+                                viewModel.notifyDiagnosticCopied()
+                            },
+                            modifier = Modifier.weight(1f),
+                            style = RadbaButtonStyle.Tonal,
+                        )
+                        RadbaButton(
+                            text = stringResource(R.string.settings_diag_share),
+                            onClick = {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, diagText)
+                                }
+                                diagContext.startActivity(
+                                    Intent.createChooser(
+                                        shareIntent,
+                                        diagContext.getString(R.string.settings_diag_share),
+                                    )
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            style = RadbaButtonStyle.Tonal,
                         )
                     }
                     Surface(
@@ -499,3 +513,4 @@ fun SettingsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
         )
     }
 }
+

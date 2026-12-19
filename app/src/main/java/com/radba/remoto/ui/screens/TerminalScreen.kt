@@ -62,9 +62,12 @@ fun TerminalScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     }
 
     LaunchedEffect(state.terminalLines.size) {
-        // Follow the tail of the output.
-        if (state.terminalLines.isNotEmpty()) {
-            listState.animateScrollToItem(state.terminalLines.lastIndex)
+        // Follow the tail of the output, but only when the user is already at
+        // the bottom: otherwise don't yank them back from history they scrolled to.
+        if (state.terminalLines.isNotEmpty() &&
+            listState.firstVisibleItemIndex + listState.layoutInfo.visibleItemsInfo.size >= state.terminalLines.size - 1
+        ) {
+            listState.scrollToItem(state.terminalLines.lastIndex)
         }
     }
 

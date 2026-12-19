@@ -1,12 +1,11 @@
 package com.radba.remoto.util
 
+import androidx.annotation.StringRes
+import com.radba.remoto.R
 import java.util.Locale
 import kotlin.math.roundToInt
 
 val ALLOWED_ROOTS = listOf("/sdcard", "/storage/emulated/0", "/mnt/sdcard")
-
-fun clamp(value: Float, low: Float = 0f, high: Float = 100f): Float =
-    value.coerceIn(low, high)
 
 fun clampInt(value: Int, low: Int = 0, high: Int = 100): Int = value.coerceIn(low, high)
 
@@ -54,22 +53,26 @@ val HOST_REGEX = Regex("^[A-Za-z0-9._-]+(:\\d{1,5})?$")
 
 fun sanitizeHost(raw: String): String? {
     var host = raw.trim()
-    if (host.isEmpty()) return "192.168.100.12:5555"
+    if (host.isEmpty()) return null
     if (!HOST_REGEX.matches(host)) return null
-    if (!host.contains(":")) host += ":5555"
+    if (!host.contains(":")) {
+        host += ":5555"
+    } else {
+        val port = host.substringAfterLast(':').toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+    }
     return host
 }
 
 fun splitHost(input: String): Pair<String, Int> {
     val idx = input.lastIndexOf(':')
     if (idx <= 0) return input to 5555
-    val port = input.substring(idx + 1).toIntOrNull() ?: 5555
+    val port = input.substring(idx + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: 5555
     return input.substring(0, idx) to port
 }
 
-/** Perfis adaptativos portados da versão 0.2 do RADB. */
 data class VideoTier(
-    val name: String,
+    @StringRes val nameRes: Int,
     val maxSize: Int,
     val maxFps: Int,
     val bitrate: Int,
@@ -78,11 +81,18 @@ data class VideoTier(
 )
 
 val VIDEO_TIERS: List<VideoTier> = listOf(
-    VideoTier("60 FPS Rápido", 960, 60, 4_000_000, 960, 540),
-    VideoTier("50 FPS Equilíbrio", 854, 50, 3_000_000, 854, 480),
-    VideoTier("40 FPS Rede", 800, 40, 2_200_000, 800, 450),
-    VideoTier("30 FPS Estável", 720, 30, 1_600_000, 720, 404),
+    VideoTier(R.string.tier_fast, 960, 60, 4_000_000, 960, 540),
+    VideoTier(R.string.tier_balanced, 854, 50, 3_000_000, 854, 480),
+    VideoTier(R.string.tier_network, 800, 40, 2_200_000, 800, 450),
+    VideoTier(R.string.tier_stable, 720, 30, 1_600_000, 720, 404),
 )
+
+/**
+ * Background "warm" tier: kept running while another tab is shown so returning
+ * to Home is faster than a cold start, at a fraction of the encoder load a
+ * full tier puts on the projector while a video is playing there.
+ */
+val WARM_TIER = VideoTier(R.string.tier_background, 480, 15, 600_000, 480, 270)
 
 /** The new version always tries the default encoder first, then software fallbacks. */
 fun encoderPlan(): List<Pair<String?, Boolean>> = listOf(

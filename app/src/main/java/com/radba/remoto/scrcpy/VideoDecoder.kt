@@ -1,5 +1,7 @@
 package com.radba.remoto.scrcpy
 
+import com.radba.remoto.R
+import com.radba.remoto.util.AppStrings
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.SystemClock
@@ -60,9 +62,6 @@ class VideoDecoder : Closeable {
     private var softwareDecoder = false
 
     @Volatile
-    private var lastFedAtMs = 0L
-
-    @Volatile
     private var lastRenderedAtMs = 0L
 
     /** Measured delay between receiving a packet and rendering its frame. */
@@ -84,6 +83,7 @@ class VideoDecoder : Closeable {
     private var pendingConfig: ByteArray? = null
 
     private val lock = Any()
+    private val bufferInfo = MediaCodec.BufferInfo()
     private var thread: Thread? = null
 
     /**
@@ -127,7 +127,6 @@ class VideoDecoder : Closeable {
     fun feed(data: ByteArray, flags: Int, ptsUs: Long) {
         if (closed) return
         val now = SystemClock.elapsedRealtime()
-        lastFedAtMs = now
         val isConfig = flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
         val isKey = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
         if (expectKeyFrame && !isConfig && !isKey) {
@@ -144,10 +143,15 @@ class VideoDecoder : Closeable {
                 // SPS and PPS can arrive as separate config packets; keep all of
                 // them so the next access unit carries a complete codec config.
                 val previous = pendingConfig
-                pendingConfig = if (previous == null) data.copyOf() else previous + data
+                pendingConfig = if (previous == null || previous.size + data.size > MAX_CONFIG_BYTES) {
+                    data.copyOf()
+                } else {
+                    previous + data
+                }
                 val previousSaved = lastConfig?.data
+                val combined = if (previousSaved == null) data.copyOf() else previousSaved + data
                 lastConfig = EncodedPacket(
-                    if (previousSaved == null) data.copyOf() else previousSaved + data,
+                    if (combined.size > MAX_CONFIG_BYTES) data.copyOf() else combined,
                     flags,
                     ptsUs,
                 )
@@ -156,20 +160,22 @@ class VideoDecoder : Closeable {
             return
         }
         synchronized(lock) {
-            val config = pendingConfig
-            pendingConfig = null
-            // [data] is a freshly allocated packet owned by this decoder, so it
-            // can be queued without an extra copy.
-            val payload = if (config == null) data else config + data
             if (packets.size >= MAX_PENDING) {
                 // The decoder is behind. Keeping a partial GOP would corrupt the
                 // picture until the next key frame, so restart from a clean IDR.
+                // pendingConfig is NOT consumed here: it must be replayed
+                // attached to that next IDR, not dropped with this packet.
                 packets.clear()
                 if (!isKey) {
                     expectKeyFrame = true
                     return@synchronized
                 }
             }
+            val config = pendingConfig
+            pendingConfig = null
+            // [data] is a freshly allocated packet owned by this decoder, so it
+            // can be queued without an extra copy.
+            val payload = if (config == null) data else config + data
             packets.addLast(EncodedPacket(payload, flags, ptsUs))
             synchronized(feedStamps) {
                 feedStamps[ptsUs] = now
@@ -204,25 +210,22 @@ class VideoDecoder : Closeable {
      */
     fun lagMs(): Long = lastLatencyMs
 
-    /** Signal that no more encoded data will arrive. */
-    fun signalEndOfStream() {
-        if (closed) return
-        endOfStream = true
-        synchronized(lock) { (lock as java.lang.Object).notifyAll() }
-    }
-
     override fun close() {
         if (closed) return
         closed = true
         synchronized(lock) { (lock as java.lang.Object).notifyAll() }
         val worker = thread
-        worker?.interrupt()
-        try {
-            worker?.join(1_000L)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
         thread = null
+        worker?.interrupt()
+        // Never join on the caller thread: close() may run on the main
+        // thread (activity stop) and a wedged codec would ANR the app.
+        Thread({
+            try {
+                worker?.join(2_000L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }, "decoder-close").apply { isDaemon = true; start() }
         configured.value = false
     }
 
@@ -292,7 +295,7 @@ class VideoDecoder : Closeable {
                         }
                     } catch (t: Throwable) {
                         configured.value = false
-                        error.value = "Decoder: ${t.message ?: t::class.java.simpleName}"
+                        error.value = AppStrings.get(R.string.decoder_error_prefix, t.message ?: t::class.java.simpleName)
                         waitForWork(250L)
                         continue
                     }
@@ -315,8 +318,7 @@ class VideoDecoder : Closeable {
                         enqueueWholePacket(activeCodec, packet)
                     } catch (t: Throwable) {
                         handleCodecFailure(t)
-                        synchronized(lock) { packets.addFirst(packet) }
-                        releaseCodec(codec)
+                            releaseCodec(codec)
                         codec = null
                     }
                 } else if (endOfStream) {
@@ -368,7 +370,7 @@ class VideoDecoder : Closeable {
             val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
             if (index < 0) {
                 if (++stalled > MAX_ENQUEUE_ATTEMPTS) {
-                    throw IOException("codec sem buffers de entrada disponíveis")
+                    throw IOException(AppStrings.get(R.string.decoder_no_input_buffers))
                 }
                 // Free decoded buffers before retrying the input side.
                 drainOutput(codec, surfaceGeneration, 0L)
@@ -377,10 +379,10 @@ class VideoDecoder : Closeable {
             }
             stalled = 0
             val buffer: ByteBuffer = codec.getInputBuffer(index)
-                ?: throw IllegalStateException("input buffer unavailable")
+                ?: throw IllegalStateException(AppStrings.get(R.string.decoder_input_unavailable))
             buffer.clear()
             val chunk = minOf(packet.data.size - offset, buffer.remaining())
-            if (chunk <= 0) throw IllegalStateException("input buffer vazio")
+            if (chunk <= 0) throw IllegalStateException(AppStrings.get(R.string.decoder_input_empty))
             buffer.put(packet.data, offset, chunk)
             offset += chunk
             val flags = if (offset >= packet.data.size) {
@@ -393,7 +395,7 @@ class VideoDecoder : Closeable {
     }
 
     private fun drainOutput(codec: MediaCodec, generation: Int, timeoutUs: Long): Boolean {
-        val info = MediaCodec.BufferInfo()
+        val info = bufferInfo
         var reachedEos = false
         while (!closed && generation == surfaceGeneration) {
             val index = try {
@@ -474,11 +476,11 @@ class VideoDecoder : Closeable {
                 releaseCodec(codec)
             }
         }
-        throw lastFailure ?: IOException("nenhum decodificador H.264 disponível")
+        throw lastFailure ?: IOException(AppStrings.get(R.string.decoder_no_h264))
     }
 
     private fun handleCodecFailure(t: Throwable) {
-        if (!closed) error.value = "Decoder: ${t.message ?: t::class.java.simpleName}"
+        if (!closed) error.value = AppStrings.get(R.string.decoder_error_prefix, t.message ?: t::class.java.simpleName)
     }
 
     private fun waitForWork(timeoutMs: Long) {
@@ -517,6 +519,8 @@ class VideoDecoder : Closeable {
 
         /** At most ~400 ms of video at 60 FPS; keeps latency bounded. */
         const val MAX_PENDING = 24
+        /** SPS/PPS are tiny; this caps a misbehaving encoder that re-emits config forever. */
+        const val MAX_CONFIG_BYTES = 4096
         const val MAX_FEED_STAMPS = 240
         const val MAX_ENQUEUE_ATTEMPTS = 200
     }

@@ -1,5 +1,11 @@
 package com.radba.remoto.adb
 
+import com.radba.remoto.R
+import com.radba.remoto.util.AppStrings
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Rect
 import com.radba.remoto.data.AppInfo
 import com.radba.remoto.data.AppMeta
 import com.radba.remoto.data.DeviceInfo
@@ -15,7 +21,9 @@ import com.radba.remoto.util.normalizeRemote
 import com.radba.remoto.util.shellQuote
 import com.radba.remoto.util.shellStripExitCode
 import com.radba.remoto.util.trunc
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
@@ -27,147 +35,258 @@ import java.util.Locale
 import java.util.zip.GZIPInputStream
 import kotlin.math.max
 
+data class CpuLifeInfo(
+    val frequenciesMhz: List<Int> = emptyList(),
+    val governors: List<String> = emptyList(),
+    val governor: String = "",
+    val currentMhz: Int = 0,
+    val maxMhz: Int = 0,
+)
+
 /** Device-level operations built on top of ADB shell commands. */
 class DeviceServices(private val adb: AdbManager) {
     private val cpuMutex = Mutex()
     private var previousCpu: Pair<Long, Long>? = null
 
     suspend fun getVolume(): VolumeInfo? {
-        val result = adb.shell("cmd media_session volume --stream 3 --get", 20_000)
-        val match = VOLUME_REGEX.find(result.stdout) ?: return null
-        val level = match.groupValues[1].toIntOrNull() ?: return null
-        val max = match.groupValues[3].toIntOrNull() ?: return null
+        val result = adb.shell("cmd media_session volume --stream 3 --get", 6_000)
+        return parseVolume(result.stdout)
+    }
+
+    private fun parseVolume(text: String): VolumeInfo? {
+        VOLUME_REGEX.find(text)?.let { match ->
+            val level = match.groupValues[1].toIntOrNull()
+            val max = match.groupValues[3].toIntOrNull()
+            if (level != null && max != null) return VolumeInfo(level, max)
+        }
+        val level = VOLUME_LEVEL_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: return null
+        val max = VOLUME_RANGE_REGEX.find(text)?.groupValues?.get(2)?.toIntOrNull()
+            ?: VOLUME_MAX_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
         return VolumeInfo(level, max)
     }
 
-    suspend fun setVolume(level: Int): Boolean {
-        val result = adb.shell(
-            "cmd media_session volume --stream 3 --set ${maxOf(0, level)}",
-            20_000,
-        )
-        return result.ok
+    suspend fun setVolume(level: Int): Boolean = setVolumeResult(level).ok
+
+    suspend fun setVolumeResult(level: Int): ShellResult = adb.shell(
+        "cmd media_session volume --stream 3 --set ${maxOf(0, level)}",
+        6_000,
+    )
+
+    /**
+     * Non-root brightness fallback. Deliberately does NOT touch
+     * screen_brightness_mode: flipping the device to manual brightness
+     * would be a permanent side effect of a transient root failure.
+     */
+    suspend fun applySystemBrightness(pct: Int): Result<Unit> {
+        val value = (clampInt(pct, 10, 100) * 255 / 100).coerceIn(1, 255)
+        return resultOf(adb.shell("settings put system screen_brightness $value", 6_000))
     }
 
-    suspend fun applyDialogueAudioPreset(): Result<String> {
-        val script = """
-            ok=0; applied="";
-            apply_tinymix_eq() {
-              if ! command -v tinymix >/dev/null 2>&1; then return 1; fi
-              controls=${'$'}(tinymix 2>/dev/null || true);
-              [ -n "${'$'}controls" ] || return 1;
-              set_eq() { name=${'$'}1; val=${'$'}2; echo "${'$'}controls" | grep -F "${'$'}name" >/dev/null 2>&1 && tinymix "${'$'}name" "${'$'}val" >/dev/null 2>&1 && applied="${'$'}applied ${'$'}name=${'$'}val" && ok=1; }
-              for sw in "EQ Switch" "EQ Enable" "Audio EQ Enable" "Equalizer Switch" "DSP Equalizer" ; do
-                echo "${'$'}controls" | grep -F "${'$'}sw" >/dev/null 2>&1 && tinymix "${'$'}sw" 1 >/dev/null 2>&1 && ok=1;
-              done
-              set_eq "EQ1 Gain" -3; set_eq "EQ2 Gain" -1; set_eq "EQ3 Gain" 2; set_eq "EQ4 Gain" 3; set_eq "EQ5 Gain" 1;
-              set_eq "EQ Band 1" -3; set_eq "EQ Band 2" -1; set_eq "EQ Band 3" 1; set_eq "EQ Band 4" 3; set_eq "EQ Band 5" 1;
-              set_eq "HIFI EQ1 Gain" -3; set_eq "HIFI EQ2 Gain" -1; set_eq "HIFI EQ3 Gain" 2; set_eq "HIFI EQ4 Gain" 3; set_eq "HIFI EQ5 Gain" 1;
-              return ${'$'}ok;
-            }
-            apply_mixer_eq() {
-              if command -v amixer >/dev/null 2>&1; then
-                amixer sset 'Bass' 35% >/dev/null 2>&1 && applied="${'$'}applied Bass=35%" && ok=1;
-                amixer sset 'Treble' 60% >/dev/null 2>&1 && applied="${'$'}applied Treble=60%" && ok=1;
-                amixer sset 'Voice' 75% >/dev/null 2>&1 && applied="${'$'}applied Voice=75%" && ok=1;
-                amixer sset 'Dialog' 75% >/dev/null 2>&1 && applied="${'$'}applied Dialog=75%" && ok=1;
-              fi
-              return ${'$'}ok;
-            }
-            apply_settings_eq() {
-              settings put system equalizer_preset 2 >/dev/null 2>&1 && applied="${'$'}applied equalizer_preset=2" && ok=1;
-              settings put system eq_preset 2 >/dev/null 2>&1 && applied="${'$'}applied eq_preset=2" && ok=1;
-              settings put system sound_effect_eq_preset 2 >/dev/null 2>&1 && applied="${'$'}applied sound_effect_eq_preset=2" && ok=1;
-              return ${'$'}ok;
-            }
-            apply_tinymix_eq || true
-            apply_mixer_eq || true
-            apply_settings_eq || true
-            if [ "${'$'}ok" = "1" ]; then echo "OK${'$'}applied"; else echo "NOEQ"; fi
-        """.trimIndent()
-        return runAudioScript(script)
-    }
+    suspend fun applyVirtualBrightness(pct: Int, warmth: Int): Result<Unit> =
+        applyVirtualDisplay(pct, warmth, contrastPct = 100, saturationPct = 100)
 
-    suspend fun resetAudioEqualizer(): Result<String> {
-        val script = """
-            ok=0; applied="";
-            reset_tinymix_eq() {
-              if ! command -v tinymix >/dev/null 2>&1; then return 1; fi
-              controls=${'$'}(tinymix 2>/dev/null || true);
-              [ -n "${'$'}controls" ] || return 1;
-              set_eq() { name=${'$'}1; val=${'$'}2; echo "${'$'}controls" | grep -F "${'$'}name" >/dev/null 2>&1 && tinymix "${'$'}name" "${'$'}val" >/dev/null 2>&1 && applied="${'$'}applied ${'$'}name=${'$'}val" && ok=1; }
-              for sw in "EQ Switch" "EQ Enable" "Audio EQ Enable" "Equalizer Switch" "DSP Equalizer" ; do
-                echo "${'$'}controls" | grep -F "${'$'}sw" >/dev/null 2>&1 && tinymix "${'$'}sw" 0 >/dev/null 2>&1 && applied="${'$'}applied ${'$'}sw=0" && ok=1;
-              done
-              for n in 1 2 3 4 5 6 7 8 9 10; do
-                set_eq "EQ${'$'}n Gain" 0; set_eq "EQ Band ${'$'}n" 0; set_eq "HIFI EQ${'$'}n Gain" 0;
-              done
-              return ${'$'}ok;
-            }
-            reset_mixer_eq() {
-              if command -v amixer >/dev/null 2>&1; then
-                amixer sset 'Bass' 50% >/dev/null 2>&1 && applied="${'$'}applied Bass=50%" && ok=1;
-                amixer sset 'Treble' 50% >/dev/null 2>&1 && applied="${'$'}applied Treble=50%" && ok=1;
-                amixer sset 'Voice' 50% >/dev/null 2>&1 && applied="${'$'}applied Voice=50%" && ok=1;
-                amixer sset 'Dialog' 50% >/dev/null 2>&1 && applied="${'$'}applied Dialog=50%" && ok=1;
-              fi
-              return ${'$'}ok;
-            }
-            reset_settings_eq() {
-              settings delete system equalizer_preset >/dev/null 2>&1 && ok=1;
-              settings delete system eq_preset >/dev/null 2>&1 && ok=1;
-              settings delete system sound_effect_eq_preset >/dev/null 2>&1 && ok=1;
-              settings put system equalizer_preset 0 >/dev/null 2>&1 && applied="${'$'}applied equalizer_preset=0" && ok=1;
-              return ${'$'}ok;
-            }
-            reset_tinymix_eq || true
-            reset_mixer_eq || true
-            reset_settings_eq || true
-            if [ "${'$'}ok" = "1" ]; then echo "OK${'$'}applied"; else echo "NOEQ"; fi
-        """.trimIndent()
-        return runAudioScript(script)
-    }
-
-    private suspend fun runAudioScript(script: String): Result<String> {
-        val root = adb.rootShell(script, 15_000L)
-        val rootOut = root.stdout.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }.orEmpty()
-        if (rootOut.startsWith("OK")) {
-            return Result.success(rootOut.removePrefix("OK").trim().ifBlank { "aplicado" })
-        }
-        val plain = adb.shell(script, 15_000L)
-        val out = plain.stdout.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }.orEmpty()
-        return when {
-            out.startsWith("OK") -> Result.success(out.removePrefix("OK").trim().ifBlank { "aplicado" })
-            out == "NOEQ" || rootOut == "NOEQ" ->
-                Result.failure(IOException("O dispositivo n?o exp?s controles de EQ acess?veis via ADB/root."))
-            plain.ok -> Result.success(out.ifBlank { "comando executado" })
-            root.ok -> Result.success(rootOut.ifBlank { "comando executado" })
-            else -> Result.failure(IOException(sfError(root).ifBlank { sfError(plain).ifBlank { "Falha ao executar comando de ?udio." } }))
-        }
-    }
-
-    suspend fun applyVirtualBrightness(pct: Int, warmth: Int): Result<Unit> {
+    /**
+     * Applies brightness + warmth + contrast + saturation as one SurfaceFlinger
+     * color matrix (1015), in the same mold as the night/madrugada filter:
+     * saturation, then contrast (gain), then per-channel brightness/warmth.
+     * Matrix is 4x4 column-major (16 floats), the format SurfaceFlinger expects.
+     * Fully neutral resets the matrix and re-enables hardware overlays.
+     */
+    suspend fun applyVirtualDisplay(
+        pct: Int,
+        warmth: Int,
+        contrastPct: Int = 100,
+        saturationPct: Int = 100,
+    ): Result<Unit> {
         val percent = clampInt(pct, 10, 100)
         val warm = clampInt(warmth, 0, 100)
-        val command = if (percent >= 100 && warm == 0) {
-            "service call SurfaceFlinger 1015 i32 0"
+        val contrast = clampInt(contrastPct, 50, 150)
+        val saturation = clampInt(saturationPct, 0, 200)
+        val command = if (percent >= 100 && warm == 0 && contrast == 100 && saturation == 100) {
+            "service call SurfaceFlinger 1015 i32 0 && service call SurfaceFlinger 1008 i32 0"
         } else {
-            val ratio = percent / 100.0
-            val w = warm / 100.0
-            val red = ratio
-            val green = ratio * (1.0 - 0.14 * w)
-            val blue = ratio * (1.0 - 0.36 * w)
-            String.format(
-                Locale.US,
-                "service call SurfaceFlinger 1008 i32 1 && " +
-                    "service call SurfaceFlinger 1015 i32 1 f %.3f f 0 f 0 f 0 " +
-                    "f 0 f %.3f f 0 f 0 f 0 f 0 f %.3f f 0 f 0 f 0 f 0 f 1",
-                red,
-                green,
-                blue,
-            )
+            val matrix = buildVirtualColorMatrix(percent, warm, contrast, saturation)
+            val floats = matrix.joinToString(" ") { value -> String.format(Locale.US, "f %.4f", value) }
+            "service call SurfaceFlinger 1008 i32 1 && " +
+                "service call SurfaceFlinger 1015 i32 1 $floats"
         }
-        return resultOf(adb.rootShell(command, 12_000))
+        return resultOf(adb.rootShell(command, 8_000))
     }
+
+    /**
+     * Undoes projector-side visual side effects of this app: resets the color
+     * matrix and re-enables hardware overlays. It never restarts media/HAL;
+     * software-decode changes are only applied by the explicit user toggle.
+     */
+    suspend fun restoreProjectorVideoState(): Result<Unit> = resultOf(
+        adb.rootShell(
+            "service call SurfaceFlinger 1015 i32 0 && service call SurfaceFlinger 1008 i32 0",
+            8_000,
+        ),
+    )
+
+    // ------------------------------------------- real LED backlight (aml-bl)
+
+    /**
+     * Real backlight: writes the vendor LED node directly (0..255). This is
+     * physically distinct from the virtual brightness color filter: it lowers
+     * LED power and therefore panel heat. Verified by read-back.
+     */
+    suspend fun applyRealBacklight(pct: Int): Result<Int> {
+        val nodeValue = backlightNodeValue(pct)
+        val result = adb.rootShell(
+            "echo $nodeValue > /sys/class/backlight/aml-bl/brightness; " +
+                "cat /sys/class/backlight/aml-bl/actual_brightness",
+            8_000,
+        )
+        if (!result.ok) return Result.failure(IOException(AppStrings.get(R.string.life_backlight_no_response)))
+        val actual = result.stdout.trim().substringBefore('\n').trim().toIntOrNull()
+            ?: return Result.failure(IOException(AppStrings.get(R.string.life_backlight_no_reading)))
+        return Result.success((actual * 100 + 127) / 255)
+    }
+
+    suspend fun readRealBacklightPct(): Int? {
+        val result = adb.shell("cat /sys/class/backlight/aml-bl/actual_brightness 2>/dev/null", 6_000)
+        val value = result.stdout.trim().substringBefore('\n').trim().toIntOrNull() ?: return null
+        return (value.coerceIn(0, 255) * 100 + 127) / 255
+    }
+
+    suspend fun readSocTempC(): Float? {
+        val result = adb.shell("cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null", 6_000)
+        val milli = result.stdout.trim().toFloatOrNull() ?: return null
+        return if (milli > 500f) milli / 1000f else milli
+    }
+
+    // ------------------------------------------------------- CPU life / heat
+
+    suspend fun probeCpuLife(): CpuLifeInfo {
+        val base = "/sys/devices/system/cpu/cpu0/cpufreq"
+        val command = "cat $base/scaling_available_frequencies 2>/dev/null; echo __GOVS__; " +
+            "cat $base/scaling_available_governors 2>/dev/null; echo __CURGOV__; " +
+            "cat $base/scaling_governor 2>/dev/null; echo __CURF__; " +
+            "cat $base/scaling_cur_freq 2>/dev/null; echo __MAXF__; " +
+            "cat $base/scaling_max_freq 2>/dev/null"
+        val result = adb.shell(command, 8_000)
+        fun section(marker: String, next: String?): String {
+            val after = result.stdout.substringAfter(marker, "")
+            return if (next == null) after else after.substringBefore(next)
+        }
+        val freqs = section("", "__GOVS__").split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
+        val govs = section("__GOVS__", "__CURGOV__").split(Regex("\\s+")).filter { it.isNotBlank() }
+        // cpufreq nodes report kHz; the whole UI/ViewModel works in MHz.
+        fun toMhz(khz: Int): Int = khz / 1000
+        return CpuLifeInfo(
+            frequenciesMhz = freqs.map { toMhz(it) }.filter { it > 0 }.distinct().sorted(),
+            governors = govs,
+            governor = section("__CURGOV__", "__CURF__").trim().substringBefore('\n').trim(),
+            currentMhz = toMhz(section("__CURF__", "__MAXF__").trim().substringBefore('\n').trim().toIntOrNull() ?: 0),
+            maxMhz = toMhz(section("__MAXF__", null).trim().substringBefore('\n').trim().toIntOrNull() ?: 0),
+        )
+    }
+
+    /** Applies a frequency ceiling and governor to every cpufreq policy. capMhz<=0 restores stockMaxMhz. */
+    suspend fun applyCpuLife(capMhz: Int, governor: String, stockMaxMhz: Int): Result<Unit> {
+        val cap = if (capMhz > 0) capMhz else stockMaxMhz
+        if (cap <= 0) return Result.failure(IOException(AppStrings.get(R.string.life_cpu_cap_unknown)))
+        val gov = governor.takeIf { it.isNotBlank() } ?: "schedutil"
+        // scaling_max_freq is in kHz even though the UI works in MHz.
+        val capKhz = cap * 1000
+        val command = "for p in /sys/devices/system/cpu/cpufreq/policy*; do " +
+            "echo $gov > \$p/scaling_governor 2>/dev/null; " +
+            "echo $capKhz > \$p/scaling_max_freq 2>/dev/null; done; echo ok"
+        return resultOf(adb.rootShell(command, 10_000))
+    }
+
+    suspend fun setAnimationsOff(off: Boolean) {
+        val value = if (off) "0.0" else "1.0"
+        adb.shell(
+            "settings put global window_animation_scale $value; " +
+                "settings put global transition_animation_scale $value; " +
+                "settings put global animator_duration_scale $value",
+            8_000,
+        )
+    }
+
+    // ------------------------------------------------------------ overlays
+
+    /** True when SurfaceFlinger currently has forced GPU composition (1008) on. Parses the 1010 interrogate reply. */
+    suspend fun overlaysDisabled(): Boolean? {
+        val result = adb.shell("service call SurfaceFlinger 1010", 6_000)
+        val words = Regex("[0-9a-fA-F]{8}").findAll(result.stdout).map { it.value.lowercase(Locale.ROOT) }.toList()
+        if (words.size < 5) return null
+        return words.last() == "00000001"
+    }
+
+    suspend fun isSoftwareDecodeOn(): Boolean? {
+        val result = adb.shell("getprop vendor.media.c2.vdec.support", 6_000)
+        return when (result.stdout.trim().lowercase(Locale.ROOT)) {
+            "false" -> true
+            "true" -> false
+            else -> null
+        }
+    }
+
+    // ------------------------------------------------------------ safe clean
+
+    suspend fun foregroundPackage(): String? {
+        val result = adb.shell(
+            "dumpsys activity activities 2>/dev/null | grep -m 1 topResumedActivity",
+            10_000,
+        )
+        val line = result.stdout
+        val slash = line.indexOf('/')
+        if (slash <= 0) return null
+        val start = line.lastIndexOf(' ', slash) + 1
+        if (start <= 0 || start >= slash) return null
+        return line.substring(start, slash).trim().takeIf { it.contains('.') }
+    }
+
+    /**
+     * Gentle cleanup: ask the system to drop cached background processes and
+     * force-stop user background apps outside an allowlist (never the
+     * foreground app, launcher, input, TV input or system components).
+     * Returns how many apps were stopped.
+     */
+    suspend fun cleanBackgroundAppsSafe(): Int {
+        val foreground = foregroundPackage()
+        runCatching { adb.shell("am kill-all 2>/dev/null; echo ok", 10_000) }
+        val allow = setOf(
+            "com.android.systemui",
+            "com.android.settings",
+            "com.htc.htcsettings",
+            "com.softwinner.tcorrection",
+            "com.droidlogic.tvinput",
+            "com.droidlogic.inputmethod.remote",
+            "com.jm.jmlauncher",
+            "com.htc.htclauncherhighenglishd08",
+            "com.android.phone",
+            "com.android.providers.media.module",
+        )
+        var stopped = 0
+        val seen = HashSet<String>()
+        for (proc in listProcesses()) {
+            val pkg = proc.name.substringBefore(':')
+            if (pkg == foreground || pkg in allow || !seen.add(pkg)) continue
+            if (!pkg.startsWith("com.") && !pkg.startsWith("org.")) continue
+            if (allow.any { pkg == it || pkg.startsWith("$it.") } ||
+                pkg.contains("launcher", ignoreCase = true) ||
+                pkg.contains("inputmethod", ignoreCase = true) ||
+                pkg.contains("systemui", ignoreCase = true)
+            ) continue
+            val result = adb.shell("am force-stop ${shellQuote(pkg)} 2>/dev/null; echo ok", 8_000)
+            if (result.ok) stopped++
+        }
+        return stopped
+    }
+
+    /** Best-effort kill of any scrcpy server left running on the device. */
+    suspend fun killScrcpyServers(): ShellResult = adb.shell(
+        "pkill -f 'com.genymobile.scrcpy.Serve[r].* video=true' 2>/dev/null; " +
+            "pkill -f 'com.genymobile.scrcpy.Serve[r].* video=false' 2>/dev/null; echo ok",
+        8_000,
+    )
 
     suspend fun setHwOverlays(disable: Boolean): Result<Unit> {
         val value = if (disable) 1 else 0
@@ -218,30 +337,41 @@ class DeviceServices(private val adb: AdbManager) {
         val top = adb.shell("top -b -n 1 2>/dev/null | head -n 120", 30_000)
         val processes = mutableListOf<ProcessInfo>()
         if (top.ok && top.stdout.isNotBlank()) {
+            // Column indices from the header line: toybox defaults are
+            // PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ ARGS (cpu=8,
+            // mem=5); the other common layout is PID PR CPU% S ... RSS ...
+            // (cpu=2, mem=6). Map by header name instead of assuming.
+            var cpuIdx = 8
+            var memIdx = 5
             for (line in top.stdout.lines()) {
                 val t = line.trim()
-                if (t.isEmpty() || t.startsWith("PID", true) || t.startsWith("User", true) || t.startsWith("Tasks", true) || t.startsWith("%Cpu", true) || t.startsWith("MiB", true)) continue
+                if (t.isEmpty()) continue
                 val parts = t.split(Regex("\\s+"))
+                if (parts.firstOrNull().equals("PID", ignoreCase = true)) {
+                    val upper = parts.map { it.uppercase(Locale.ROOT) }
+                    upper.indexOfFirst { it.contains("CPU") }.takeIf { it >= 0 }?.let { cpuIdx = it }
+                    listOf("RES", "RSS", "%MEM", "MEM").firstNotNullOfOrNull { upper.indexOf(it).takeIf { i -> i >= 0 } }?.let { memIdx = it }
+                    continue
+                }
+                if (t.startsWith("User", true) || t.startsWith("Tasks", true) ||
+                    t.startsWith("%Cpu", true) || t.startsWith("MiB", true) ||
+                    t.startsWith("Mem:", true)
+                ) continue
                 if (parts.size < 5) continue
                 val pid = parts[0].toIntOrNull() ?: continue
-                // Common Android toybox top: PID USER PR NI VIRT RES SHR S[%CPU] %MEM TIME+ ARGS
-                // Or: PID PR CPU% S #THR VSS RSS PCY UID Name
                 val name = parts.last().trim()
                 if (name.isBlank() || name.startsWith("[")) continue
                 val lower = name.lowercase(Locale.ROOT)
                 if (lower == "top" || lower == "ps" || lower == "sh") continue
-                val cpu = parts.mapNotNull { it.replace(",", ".").toFloatOrNull() }.firstOrNull { it in 0f..1000f && parts.indexOf(it.toString()) > 0 }
-                    ?: parts.getOrNull(8)?.replace(",", ".")?.toFloatOrNull() ?: 0f
-                val resRaw = parts.getOrNull(5).orEmpty()
+                val cpuPct = parts.getOrNull(cpuIdx)?.replace(",", ".")?.toFloatOrNull() ?: 0f
+                val memRaw = parts.getOrNull(memIdx).orEmpty()
                 val memKb = when {
-                    resRaw.endsWith("M", true) -> ((resRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f) * 1024).toInt()
-                    resRaw.endsWith("G", true) -> ((resRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f) * 1024 * 1024).toInt()
-                    resRaw.all { it.isDigit() } -> resRaw.toIntOrNull() ?: 0
-                    else -> parts.getOrNull(6)?.takeIf { it.all(Char::isDigit) }?.toIntOrNull() ?: 0
+                    memRaw.endsWith("G", true) -> ((memRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f) * 1024 * 1024).toInt()
+                    memRaw.endsWith("M", true) -> ((memRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f) * 1024).toInt()
+                    memRaw.endsWith("K", true) -> (memRaw.dropLast(1).replace(",", ".").toFloatOrNull() ?: 0f).toInt()
+                    memRaw.all { it.isDigit() } -> memRaw.toIntOrNull() ?: 0
+                    else -> 0
                 }
-                val cpuPct = parts.getOrNull(8)?.replace(",", ".")?.toFloatOrNull()
-                    ?: parts.firstOrNull { it.contains('.') && it.replace(",", ".").toFloatOrNull() != null && it != parts[0] }?.replace(",", ".")?.toFloatOrNull()
-                    ?: cpu
                 processes.add(ProcessInfo(pid, name, cpuPct.coerceAtLeast(0f), memKb.coerceAtLeast(0)))
             }
         }
@@ -270,13 +400,18 @@ class DeviceServices(private val adb: AdbManager) {
             "sync 2>/dev/null || true",
         )
         for (c in cmds) runCatching { adb.shell(c, 20_000) }
-        return "Limpeza solicitada. Apps em segundo plano foram encerrados; servi?os essenciais mantidos."
+        return AppStrings.get(R.string.vm_cleanup_requested)
     }
 
     suspend fun listDir(path: String): List<FileEntry> {
         val normalized = normalizeRemote(path) ?: return emptyList()
         val directory = if (normalized.endsWith("/")) normalized else "$normalized/"
         val result = adb.shell("ls -la ${shellQuote(directory)} 2>&1", 60_000)
+        val lsError = result.stdout.lineSequence()
+            .firstOrNull { it.trimStart().startsWith("ls:") }?.trim()
+        if (!result.ok || lsError != null) {
+            throw IOException(lsError ?: result.stderr.ifBlank { AppStrings.get(R.string.ls_failed, result.exitCode) }.trim())
+        }
         val entries = mutableListOf<FileEntry>()
         for (rawLine in result.stdout.lineSequence()) {
             val line = rawLine.trimEnd('\r')
@@ -416,15 +551,110 @@ class DeviceServices(private val adb: AdbManager) {
         )
     }
 
-    suspend fun extractAppMeta(packageName: String): AppMeta {
-        val pathResult = adb.shell(
-            "pm path ${shellQuote(packageName)} | head -n 1 | cut -d: -f2",
-            10_000,
-        )
-        val apk = pathResult.stdout.trim()
-        if (apk.isEmpty()) return AppMeta(null, null)
+    suspend fun extractAppMeta(packageName: String): AppMeta =
+        withContext(Dispatchers.IO) { extractAppMetaInternal(packageName) }
 
-        val manifest = unzipGz(apk, "AndroidManifest.xml", 12_000) ?: return AppMeta(null, null)
+    private suspend fun extractAppMetaInternal(packageName: String): AppMeta {
+        val apkPaths = resolveApkPaths(packageName)
+        if (apkPaths.isEmpty()) return AppMeta(null, null)
+
+        var best = AppMeta(null, null)
+        for (apk in apkPaths) {
+            val streamed = extractWithReader { entry ->
+                unzipEntryStreaming(apk, entry, entryTimeoutMs(entry))
+            }
+            best = mergeMeta(best, streamed.first)
+            if (best.iconBytes != null) return best
+
+            // If the transport was readable but icon bytes still missing, or if
+            // the transport failed outright, pull the APK via sync and read it
+            // locally (most reliable; handles missing unzip/base64/exec-out quirks).
+            val pulled = pullAndExtract(apk)
+            best = mergeMeta(best, pulled.first)
+            if (best.iconBytes != null) return best
+            // If we at least got a label from a readable transport, keep trying
+            // remaining split APKs only for a missing icon.
+            if (streamed.second && best.label != null && apkPaths.size == 1) return best
+        }
+        return best
+    }
+
+    private fun mergeMeta(current: AppMeta, next: AppMeta): AppMeta = AppMeta(
+        label = current.label ?: next.label,
+        iconBytes = current.iconBytes ?: next.iconBytes,
+    )
+
+    private suspend fun resolveApkPaths(packageName: String): List<String> {
+        val commands = listOf(
+            "pm path ${shellQuote(packageName)}",
+            "cmd package path ${shellQuote(packageName)}",
+        )
+        for (command in commands) {
+            val result = runCatching { adb.shell(command, 10_000) }.getOrNull() ?: continue
+            val paths = result.stdout.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { line -> line.substringAfter(':', line).trim() }
+                .filter { it.startsWith("/") }
+                .distinct()
+                .toList()
+            if (paths.isNotEmpty()) return paths
+        }
+        return emptyList()
+    }
+
+    private suspend fun pullAndExtract(apk: String): Pair<AppMeta, Boolean> {
+        val size = apkSizeBytes(apk)
+        if (size != null && (size <= 0L || size > MAX_PULL_APK_BYTES)) {
+            return AppMeta(null, null) to false
+        }
+        var temp: java.io.File? = null
+        return try {
+            val file = java.io.File.createTempFile("radba_apk_", ".apk")
+            temp = file
+            AdbSync.pull(adb, apk, file)
+            if (file.length() <= 0L) return AppMeta(null, null) to false
+            java.util.zip.ZipFile(file).use { zip ->
+                extractWithReader { entry ->
+                    withContext(Dispatchers.IO) {
+                        zip.getEntry(entry)?.let { zip.getInputStream(it).readBytes() }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            AppMeta(null, null) to false
+        } finally {
+            temp?.delete()
+        }
+    }
+
+    private suspend fun apkSizeBytes(apk: String): Long? {
+        val stat = runCatching { AdbSync.stat(adb, apk)?.size }.getOrNull()
+        if (stat != null && stat > 0L) return stat
+        val shell = runCatching {
+            adb.shell("toybox stat -c %s ${shellQuote(apk)} 2>/dev/null || stat -c %s ${shellQuote(apk)} 2>/dev/null", 8_000)
+        }.getOrNull() ?: return null
+        return shell.stdout.lineSequence()
+            .map { it.trim() }
+            .firstNotNullOfOrNull { it.toLongOrNull() }
+    }
+
+    private fun entryTimeoutMs(entry: String): Long = when (entry) {
+        "AndroidManifest.xml" -> 12_000L
+        "resources.arsc" -> 25_000L
+        else -> 12_000L
+    }
+
+    /**
+     * Extracts label + icon bytes using [read] for APK entries. The returned
+     * boolean is false only on transport failure (manifest/arsc unreadable),
+     * which tells the caller to retry over a pulled APK.
+     */
+    private suspend fun extractWithReader(
+        read: suspend (String) -> ByteArray?,
+    ): Pair<AppMeta, Boolean> {
+        val manifest = read("AndroidManifest.xml")
+        if (manifest == null || manifest.isEmpty()) return AppMeta(null, null) to false
         val axml = ApkMetaParser.parseAppMeta(manifest)
         var arsc: ByteArray? = null
         val targetIds = buildSet {
@@ -432,8 +662,9 @@ class DeviceServices(private val adb: AdbManager) {
             axml.labelRes?.let { add(it) }
         }
         val resolved = if (targetIds.isNotEmpty()) {
-            arsc = unzipGz(apk, "resources.arsc", 25_000)
-            arsc?.let { ApkMetaParser.parseArsc(it, targetIds) } ?: emptyMap()
+            arsc = read("resources.arsc")
+            if (arsc == null || arsc.isEmpty()) return AppMeta(axml.label, null) to false
+            ApkMetaParser.parseArsc(arsc, targetIds)
         } else {
             emptyMap()
         }
@@ -443,24 +674,129 @@ class DeviceServices(private val adb: AdbManager) {
         val imagePaths = candidates.filterNot { it.endsWith(".xml", ignoreCase = true) }.toMutableList()
 
         if (imagePaths.isEmpty() && candidates.isNotEmpty() && arsc != null) {
-            for (xmlPath in candidates) {
-                val xml = unzipGz(apk, xmlPath, 10_000) ?: continue
-                val foregroundId = ApkMetaParser.parseForeground(xml) ?: continue
-                val foregroundPaths = arsc?.let { ApkMetaParser.parseArsc(it, setOf(foregroundId))[foregroundId].orEmpty() }.orEmpty()
-                imagePaths.addAll(foregroundPaths.filterNot { it.endsWith(".xml", ignoreCase = true) })
-                if (imagePaths.isNotEmpty()) break
+            for (xmlPath in candidates.filter { it.endsWith(".xml", ignoreCase = true) }) {
+                val xml = read(xmlPath) ?: continue
+                val adaptive = ApkMetaParser.parseAdaptive(xml)
+                val fgId = adaptive.foreground ?: continue
+                val fgPath = pickImagePath(
+                    ApkMetaParser.parseArsc(arsc, setOf(fgId))[fgId].orEmpty()
+                        .filterNot { it.endsWith(".xml", ignoreCase = true) }
+                ) ?: continue
+                val fgBytes = read(fgPath)
+                    ?.takeIf { ApkMetaParser.isImage(it) } ?: continue
+                val bgPath = adaptive.background?.let { bgId ->
+                    pickImagePath(
+                        ApkMetaParser.parseArsc(arsc, setOf(bgId))[bgId].orEmpty()
+                            .filterNot { it.endsWith(".xml", ignoreCase = true) }
+                    )
+                }
+                val bgBytes = bgPath?.let { read(it) }
+                    ?.takeIf { ApkMetaParser.isImage(it) }
+                val bgColor = if (bgBytes == null) {
+                    adaptive.background?.let { bgId ->
+                        ApkMetaParser.parseArscColors(arsc, setOf(bgId))[bgId]
+                    }
+                } else {
+                    null
+                }
+                val composed = composeAdaptiveIcon(bgBytes, fgBytes, bgColor)
+                return AppMeta(label, composed ?: fgBytes) to true
             }
         }
 
-        for (path in imagePaths.asReversed()) {
-            val bytes = unzipGz(apk, path, 12_000) ?: continue
-            if (ApkMetaParser.isImage(bytes)) return AppMeta(label, bytes)
+        for (path in rankedImagePaths(imagePaths)) {
+            val bytes = read(path) ?: continue
+            if (ApkMetaParser.isImage(bytes)) return AppMeta(label, bytes) to true
         }
-        return AppMeta(label, null)
+        return AppMeta(label, null) to true
     }
 
-    private suspend fun unzipGz(apk: String, entry: String, timeoutMs: Long): ByteArray? {
-        val command = "unzip -p ${shellQuote(apk)} ${shellQuote(entry)} 2>/dev/null | gzip -1"
+    private fun densityRank(path: String): Int = when {
+        "xxxhdpi" in path -> 0
+        "xxhdpi" in path -> 1
+        "xhdpi" in path -> 2
+        "hdpi" in path -> 3
+        "mdpi" in path -> 4
+        else -> 5
+    }
+
+    private fun rankedImagePaths(paths: List<String>): List<String> =
+        paths.sortedBy { densityRank(it) }
+
+    private fun pickImagePath(paths: List<String>): String? = rankedImagePaths(paths).firstOrNull()
+
+    private fun composeAdaptiveIcon(bgBytes: ByteArray?, fgBytes: ByteArray, bgColor: Int? = null): ByteArray? {
+        val foreground = BitmapFactory.decodeByteArray(fgBytes, 0, fgBytes.size) ?: return null
+        val background = bgBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        val size = 192
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        if (bgColor != null) canvas.drawColor(bgColor)
+        fun drawCenterCrop(src: Bitmap) {
+            val scale = maxOf(size.toFloat() / src.width, size.toFloat() / src.height)
+            val scaledW = (src.width * scale).toInt().coerceAtLeast(1)
+            val scaledH = (src.height * scale).toInt().coerceAtLeast(1)
+            val left = (size - scaledW) / 2
+            val top = (size - scaledH) / 2
+            canvas.drawBitmap(src, null, Rect(left, top, left + scaledW, top + scaledH), null)
+        }
+        background?.let { drawCenterCrop(it) }
+        drawCenterCrop(foreground)
+        val bytes = ByteArrayOutputStream().use { stream ->
+            out.compress(Bitmap.CompressFormat.PNG, 90, stream)
+            stream.toByteArray()
+        }
+        out.recycle()
+        foreground.recycle()
+        background?.recycle()
+        return bytes
+    }
+
+    /**
+     * Reads one APK entry with the first transport that works on this device:
+     * raw `exec-out` unzip (several applet names), then a gzipped shell
+     * pipeline, then base64 over a plain shell stream. Devices differ in toybox
+     * applets and exec-out parsing, and icons must not depend on a single one.
+     */
+    private suspend fun unzipEntryStreaming(apk: String, entry: String, timeoutMs: Long): ByteArray? {
+        if (apk.isExecOutSafe() && entry.isExecOutSafe()) {
+            for (bin in UNZIP_BINS) {
+                val raw = readStreamToBytes(adb, "exec-out:$bin -p $apk $entry", timeoutMs)
+                if (raw != null && raw.isNotEmpty() && !raw.looksLikeCommandError()) return raw
+            }
+        }
+        for (bin in UNZIP_BINS) {
+            val gzipped = unzipEntryViaGzip(bin, apk, entry, timeoutMs)
+            if (gzipped != null && gzipped.isNotEmpty()) return gzipped
+        }
+        for (bin in UNZIP_BINS) {
+            val shellResult = runCatching {
+                adb.shell(
+                    "$bin -p ${shellQuote(apk)} ${shellQuote(entry)} 2>/dev/null | base64 2>/dev/null",
+                    timeoutMs,
+                )
+            }.getOrNull() ?: continue
+            if (shellResult.ok && !shellResult.truncated && shellResult.stdout.isNotBlank()) {
+                val decoded = runCatching {
+                    android.util.Base64.decode(shellResult.stdout, android.util.Base64.DEFAULT)
+                }.getOrNull()
+                if (decoded != null && decoded.isNotEmpty()) return decoded
+            }
+        }
+        return null
+    }
+
+    private fun ByteArray.looksLikeCommandError(): Boolean {
+        val head = take(96).toByteArray().toString(Charsets.UTF_8).lowercase(Locale.ROOT)
+        return head.startsWith("error:") || head.startsWith("/system/bin/sh:") ||
+            head.contains("not found") || head.contains("no such file")
+    }
+
+    private fun String.isExecOutSafe(): Boolean =
+        isNotEmpty() && all { it.isLetterOrDigit() || it in "_./~+@=-" }
+
+    private suspend fun unzipEntryViaGzip(bin: String, apk: String, entry: String, timeoutMs: Long): ByteArray? {
+        val command = "$bin -p ${shellQuote(apk)} ${shellQuote(entry)} 2>/dev/null | gzip -1 2>/dev/null"
         val compressed = readStreamToBytes(adb, "exec-out:sh -c ${shellQuote(command)}", timeoutMs)
             ?: return null
         if (compressed.isEmpty()) return null
@@ -487,11 +823,11 @@ class DeviceServices(private val adb: AdbManager) {
         direct.screenshotFailureReason()?.let { return ScreenshotResult(null, it) }
 
         val shellRaw = readStreamToBytes(adb, "shell:screencap -p", 25_000)
-            ?: return ScreenshotResult(null, direct.screenshotFailureReason() ?: "screencap não respondeu")
+            ?: return ScreenshotResult(null, direct.screenshotFailureReason() ?: AppStrings.get(R.string.screencap_no_response))
         extractPng(shellRaw)?.let { return ScreenshotResult(it) }
 
         val reason = shellRaw.screenshotFailureReason(includeGeneric = true)
-            ?: if (shellRaw.isEmpty()) "screencap retornou vazio" else "screencap retornou dados inválidos"
+            ?: if (shellRaw.isEmpty()) AppStrings.get(R.string.screencap_empty) else AppStrings.get(R.string.screencap_invalid)
         return ScreenshotResult(null, reason)
     }
 
@@ -503,20 +839,99 @@ class DeviceServices(private val adb: AdbManager) {
     private fun sfOk(result: ShellResult): Boolean {
         if (!result.ok) return false
         val text = (result.stdout + " " + result.stderr).lowercase(Locale.ROOT)
-        return listOf("permission", "denied", "exception", "error", "not found", "failed")
+        val hardFailures = listOf(
+            "permission denial", "permission denied", "exception",
+            "can't find service", "cannot find service", "invalid argument",
+        )
+        if (hardFailures.any { text.contains(it) }) return false
+        // A successful `service call` prints a Result parcel; soft keywords
+        // like "error" only count as failure when no parcel came back.
+        if (text.contains("result:")) return true
+        return listOf("permission", "denied", "error", "not found", "failed")
             .none { text.contains(it) }
     }
 
     private fun sfError(result: ShellResult): String {
         val message = result.stderr.ifEmpty { result.stdout }.trim()
-        return if (message.isNotEmpty()) trunc(message, 100) else "código ${result.exitCode}"
+        return if (message.isNotEmpty()) trunc(message, 100) else AppStrings.get(R.string.shell_exit_code, result.exitCode)
     }
 
     private companion object {
         const val MAX_UNZIP_BYTES = 12 * 1024 * 1024
+        const val MAX_PULL_APK_BYTES = 150L * 1024 * 1024
+        val UNZIP_BINS = listOf("unzip", "toybox unzip", "busybox unzip")
         val VOLUME_REGEX = Regex("""volume is (\d+) in range \[(\d+)\.\.(\d+)\]""")
+        val VOLUME_LEVEL_REGEX = Regex("""(?:volume is|volume:|current volume|level)\s*[:=]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+        val VOLUME_RANGE_REGEX = Regex("""\[?\s*(\d+)\s*\.\.\s*(\d+)\s*\]?""")
+        val VOLUME_MAX_REGEX = Regex("""max(?:imum)?(?:\s*volume)?\s*(?:is|:|=)?\s*(\d+)""", RegexOption.IGNORE_CASE)
         val MEMORY_REGEX = Regex("""^(\w+):\s+(\d+)\s+kB""", RegexOption.MULTILINE)
     }
+}
+
+/**
+ * Builds a 4x4 SurfaceFlinger color matrix (column-major, 16 floats) for
+ * brightness/warmth/contrast/saturation percentages. Pure so it can be unit
+ * tested. SurfaceFlinger 1015 reads a column-major mat4 (OpenGL layout), so
+ * element (row, col) is stored at index col*4 + row. Saturation blends toward
+ * luma (0% = true grayscale). Contrast is a gain multiplier (a 4x4 mat4 has no
+ * affine offset column). Brightness/warmth scale each RGB row. Neutral =
+ * identity.
+ */
+internal fun buildVirtualColorMatrix(
+    brightnessPct: Int,
+    warmthPct: Int,
+    contrastPct: Int,
+    saturationPct: Int,
+): FloatArray {
+    val ratio = clampInt(brightnessPct, 10, 100) / 100.0
+    val w = clampInt(warmthPct, 0, 100) / 100.0
+    val channelScale = doubleArrayOf(
+        ratio,
+        ratio * (1.0 - 0.14 * w),
+        ratio * (1.0 - 0.36 * w),
+    )
+    val c = clampInt(contrastPct, 50, 150) / 100.0
+    val s = clampInt(saturationPct, 0, 200) / 100.0
+    val lr = 0.213
+    val lg = 0.715
+    val lb = 0.072
+    // Row-major saturation coefficients (row = output channel, col = input channel).
+    val satRows = arrayOf(
+        doubleArrayOf(s + (1.0 - s) * lr, (1.0 - s) * lg, (1.0 - s) * lb),
+        doubleArrayOf((1.0 - s) * lr, s + (1.0 - s) * lg, (1.0 - s) * lb),
+        doubleArrayOf((1.0 - s) * lr, (1.0 - s) * lg, s + (1.0 - s) * lb),
+    )
+    val matrix = FloatArray(16)
+    for (row in 0 until 3) {
+        val scale = channelScale[row] * c
+        for (col in 0 until 3) {
+            // column-major: (row, col) -> col * 4 + row
+            matrix[col * 4 + row] = (satRows[row][col] * scale).toFloat()
+        }
+        matrix[3 * 4 + row] = 0f
+    }
+    // alpha row/col identity
+    matrix[0 * 4 + 3] = 0f
+    matrix[1 * 4 + 3] = 0f
+    matrix[2 * 4 + 3] = 0f
+    matrix[3 * 4 + 3] = 1f
+    return matrix
+}
+
+/** Real LED backlight node value (0..255) for a percent, with a safety floor so the image never vanishes. */
+internal fun backlightNodeValue(pct: Int): Int =
+    (clampInt(pct, 10, 100) * 255 / 100).coerceIn(26, 255)
+
+/**
+ * Snaps a requested CPU ceiling to the largest advertised frequency at or
+ * below it. Returns 0 (stock/unlimited) when unset or at/above the maximum.
+ */
+internal fun snapCpuCapMhz(requestedMhz: Int, availableMhz: List<Int>): Int {
+    val freqs = availableMhz.filter { it > 0 }.distinct().sorted()
+    if (requestedMhz <= 0 || freqs.isEmpty()) return 0
+    val max = freqs.last()
+    if (requestedMhz >= max) return 0
+    return freqs.lastOrNull { it <= requestedMhz } ?: freqs.first()
 }
 
 private fun splitOnce(text: String, marker: String): Pair<String, String> {
@@ -563,14 +978,14 @@ private fun ByteArray?.screenshotFailureReason(includeGeneric: Boolean = false):
     val low = text.lowercase(Locale.ROOT)
     val known = when {
         low.contains("permission") || low.contains("denied") ->
-            "permissão negada pelo dispositivo"
+            AppStrings.get(R.string.permission_denied_device)
         low.contains("secure") || low.contains("blocked") ->
-            "conteúdo protegido pelo dispositivo"
+            AppStrings.get(R.string.protected_content)
         else -> null
     }
     if (known != null) return known
     return if (includeGeneric) {
-        "screencap retornou dados inválidos: ${trunc(text, 80)}"
+        AppStrings.get(R.string.screencap_invalid_detail, trunc(text, 80))
     } else {
         null
     }

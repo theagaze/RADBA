@@ -1,5 +1,6 @@
 package com.radba.remoto.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -40,11 +42,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.radba.remoto.MainViewModel
 import com.radba.remoto.R
 import com.radba.remoto.data.AppInfo
 import com.radba.remoto.ui.components.EmptyState
+import com.radba.remoto.ui.components.FitText
 import com.radba.remoto.ui.components.RadbaButton
 import com.radba.remoto.ui.components.RadbaButtonStyle
 import com.radba.remoto.ui.components.RadbaCard
@@ -54,6 +58,12 @@ import com.radba.remoto.ui.components.StatusChip
 import com.radba.remoto.ui.components.StatusKind
 import com.radba.remoto.ui.theme.LocalRadbaExtra
 import com.radba.remoto.util.palette
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 
 private data class ConfirmOp(val app: AppInfo, val uninstall: Boolean)
 
@@ -62,19 +72,22 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
     val query = state.appsQuery.trim().lowercase()
     val openCount = state.apps.count { it.running }
     val favoriteCount = state.apps.count { it.packageName in state.favorites }
-    val visible = state.apps
-        .filter { app ->
-            query.isEmpty() || query in app.title.lowercase() || query in app.packageName.lowercase()
-        }
-        .sortedWith(
-            compareBy<AppInfo>(
-                { !(it.running || it.packageName in state.favorites) },
-                { !(it.running && it.packageName in state.favorites) },
-                { !it.running },
-                { it.packageName !in state.favorites },
-                { it.title.lowercase() },
-            ),
-        )
+    val visible = remember(state.apps, state.appsQuery, state.favorites, state.recentApps) {
+        state.apps
+            .filter { app ->
+                query.isEmpty() || query in app.title.lowercase() || query in app.packageName.lowercase()
+            }
+            .sortedWith(
+                compareBy<AppInfo>(
+                    { !(it.running || it.packageName in state.favorites) },
+                    { !(it.running && it.packageName in state.favorites) },
+                    { !it.running },
+                    { state.favorites.indexOf(it.packageName).takeIf { idx -> idx >= 0 } ?: Int.MAX_VALUE },
+                    { recentIndex(state.recentApps, it.packageName) },
+                    { it.title.lowercase() },
+                ),
+            )
+    }
 
     var sheetApp by remember { mutableStateOf<AppInfo?>(null) }
     var confirm by remember { mutableStateOf<ConfirmOp?>(null) }
@@ -100,7 +113,7 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
             )
             RadbaButton(
                 text = stringResource(R.string.apps_update),
-                onClick = { viewModel.loadApps() },
+                onClick = { viewModel.loadApps(forceIcons = true) },
                 style = RadbaButtonStyle.Tonal,
             )
         }
@@ -117,12 +130,24 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
         )
 
         if (visible.isEmpty()) {
-            EmptyState(
-                icon = Icons.AutoMirrored.Filled.List,
-                title = stringResource(R.string.apps_empty_title),
-                message = stringResource(R.string.apps_empty_message),
+            AnimatedVisibility(
+                visible = true,
                 modifier = Modifier.weight(1f),
-            )
+                enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(160)),
+            ) {
+                if (!state.appsLoaded) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    EmptyState(
+                        icon = Icons.AutoMirrored.Filled.List,
+                        title = stringResource(R.string.apps_empty_title),
+                        message = stringResource(R.string.apps_empty_message),
+                    )
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -169,6 +194,28 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 style = RadbaButtonStyle.Tonal,
             )
+            if (favorite) {
+                val favIndex = state.favorites.indexOf(app.packageName)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RadbaButton(
+                        text = stringResource(R.string.apps_move_up),
+                        onClick = { viewModel.moveFavorite(app.packageName, -1) },
+                        enabled = favIndex > 0,
+                        modifier = Modifier.weight(1f),
+                        style = RadbaButtonStyle.Tonal,
+                    )
+                    RadbaButton(
+                        text = stringResource(R.string.apps_move_down),
+                        onClick = { viewModel.moveFavorite(app.packageName, 1) },
+                        enabled = favIndex >= 0 && favIndex < state.favorites.lastIndex,
+                        modifier = Modifier.weight(1f),
+                        style = RadbaButtonStyle.Tonal,
+                    )
+                }
+            }
             RadbaButton(
                 text = stringResource(R.string.apps_force_stop),
                 onClick = {
@@ -252,6 +299,40 @@ fun AppsScreen(viewModel: MainViewModel, state: MainViewModel.UiState) {
 }
 
 @Composable
+fun AppIcon(title: String, packageName: String, icon: Bitmap?, size: Dp = 42.dp) {
+    val shape = RoundedCornerShape(size * 0.28f)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(Color(palette(packageName))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (icon != null) {
+            val bitmap = remember(icon) { icon.asImageBitmap() }
+            Image(
+                bitmap = bitmap,
+                contentDescription = stringResource(R.string.apps_icon_desc, title),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().clip(shape),
+            )
+        } else {
+            Text(
+                text = title.take(1).uppercase(),
+                color = MaterialTheme.colorScheme.onPrimary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+private fun recentIndex(recent: List<String>, pkg: String): Int {
+    val index = recent.indexOf(pkg)
+    return if (index >= 0) index else Int.MAX_VALUE
+}
+
+@Composable
 private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
     val stripeColor = when {
         app.running -> LocalRadbaExtra.current.success
@@ -275,42 +356,17 @@ private fun AppRow(app: AppInfo, favorite: Boolean, onClick: () -> Unit) {
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(palette(app.packageName))),
-                contentAlignment = Alignment.Center,
-            ) {
-                val icon = app.icon
-                if (icon != null) {
-                    Image(
-                        bitmap = icon.asImageBitmap(),
-                        contentDescription = stringResource(R.string.apps_icon_desc, app.title),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)),
-                    )
-                } else {
-                    Text(
-                        text = app.title.take(1).uppercase(),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
+            AppIcon(app.title, app.packageName, app.icon, 42.dp)
             Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(
+                FitText(
                     text = app.title,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
                 )
-                Text(
+                FitText(
                     text = app.packageName,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
                 )
                 if (app.running || favorite) {
                     Row(

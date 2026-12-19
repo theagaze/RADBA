@@ -20,6 +20,7 @@ import android.sun.security.x509.X509CertInfo
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import java.io.File
 import java.io.FileInputStream
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
@@ -29,15 +30,15 @@ import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
+import java.security.interfaces.RSAPrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Date
-import java.util.Random
 import java.util.concurrent.TimeUnit
 
 /**
  * Concrete ADB connection manager with a persistent 2048-bit RSA key pair.
- * The key and its self-signed X.509 certificate are stored in filesDir and
- * reused across app restarts so that the TV keeps authorising this client.
+ * The key and its self-signed X.509 certificate live in noBackupFilesDir and
+ * are reused across app restarts so that the TV keeps authorising this client.
  */
 internal class RadbaAdbConnectionManager(context: Context) : AbsAdbConnectionManager() {
     private val privateKey: PrivateKey
@@ -47,13 +48,23 @@ internal class RadbaAdbConnectionManager(context: Context) : AbsAdbConnectionMan
         setApi(Build.VERSION.SDK_INT)
         setTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
 
-        val directory = context.applicationContext.filesDir
+        // noBackupFilesDir keeps the ADB identity out of cloud backup and D2D transfer.
+        val directory = context.applicationContext.noBackupFilesDir
+        val legacyDirectory = context.applicationContext.filesDir
         val keyFile = File(directory, "private.key")
         val certFile = File(directory, "cert.pem")
+        runCatching {
+            val legacyKey = File(legacyDirectory, "private.key")
+            val legacyCert = File(legacyDirectory, "cert.pem")
+            if (!keyFile.exists() && legacyKey.exists()) legacyKey.copyTo(keyFile, overwrite = true)
+            if (!certFile.exists() && legacyCert.exists()) legacyCert.copyTo(certFile, overwrite = true)
+            legacyKey.delete()
+            legacyCert.delete()
+        }
 
         var key = readPrivateKey(keyFile)
         var cert = readCertificate(certFile)
-        if (key == null || cert == null) {
+        if (key == null || cert == null || !credentialsMatch(key, cert)) {
             val generated = generateCredentials()
             key = generated.first
             cert = generated.second
@@ -72,7 +83,8 @@ internal class RadbaAdbConnectionManager(context: Context) : AbsAdbConnectionMan
 
     private fun generateCredentials(): Pair<PrivateKey, Certificate> {
         val generator = KeyPairGenerator.getInstance("RSA")
-        generator.initialize(KEY_SIZE, SecureRandom.getInstance("SHA1PRNG"))
+        val secureRandom = SecureRandom()
+        generator.initialize(KEY_SIZE, secureRandom)
         val pair = generator.generateKeyPair()
         val private = pair.private
         val public: PublicKey = pair.public
@@ -91,7 +103,7 @@ internal class RadbaAdbConnectionManager(context: Context) : AbsAdbConnectionMan
 
         val info = X509CertInfo()
         info.set("version", CertificateVersion(2))
-        info.set("serialNumber", CertificateSerialNumber(Random().nextInt() and Int.MAX_VALUE))
+        info.set("serialNumber", CertificateSerialNumber(secureRandom.nextInt() and Int.MAX_VALUE))
         info.set("algorithmID", CertificateAlgorithmId(AlgorithmId.get(algorithm)))
         info.set("subject", android.sun.security.x509.CertificateSubjectName(name))
         info.set("key", CertificateX509Key(public))
@@ -121,18 +133,38 @@ internal class RadbaAdbConnectionManager(context: Context) : AbsAdbConnectionMan
             FileInputStream(file).use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
         }.getOrNull()
 
+        fun credentialsMatch(key: PrivateKey, certificate: Certificate): Boolean = runCatching {
+            val rsa = key as? RSAPrivateKey ?: return false
+            val certPublic = certificate.publicKey as? java.security.interfaces.RSAPublicKey
+                ?: return false
+            // RSAPrivateKey does not expose the public exponent; the modulus
+            // uniquely identifies the generated pair for validation purposes.
+            rsa.modulus == certPublic.modulus
+        }.getOrDefault(false)
+
         fun writePrivateKey(file: File, key: PrivateKey) {
             val encoded = key.encoded ?: return
-            FileOutputStream(file).use { it.write(encoded) }
+            writeAtomically(file, encoded)
         }
 
         fun writeCertificate(file: File, certificate: Certificate) {
-            FileOutputStream(file).use { output ->
+            val bytes = ByteArrayOutputStream().use { output ->
                 output.write(X509Factory.BEGIN_CERT.toByteArray(StandardCharsets.UTF_8))
                 output.write('\n'.code)
                 BASE64Encoder().encode(certificate.encoded, output)
                 output.write('\n'.code)
                 output.write(X509Factory.END_CERT.toByteArray(StandardCharsets.UTF_8))
+                output.toByteArray()
+            }
+            writeAtomically(file, bytes)
+        }
+
+        fun writeAtomically(file: File, bytes: ByteArray) {
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            FileOutputStream(tmp).use { it.write(bytes) }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
             }
         }
     }

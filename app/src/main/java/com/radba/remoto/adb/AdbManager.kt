@@ -1,6 +1,8 @@
 package com.radba.remoto.adb
 
 import android.content.Context
+import android.os.SystemClock
+import com.radba.remoto.R
 import com.radba.remoto.data.FileEntry
 import com.radba.remoto.data.RootStatus
 import com.radba.remoto.util.normalizeRemote
@@ -37,8 +39,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val ADB_OPEN_TIMEOUT_MS = 8_000L
+private const val MAX_SHELL_OUTPUT_BYTES = 8 * 1024 * 1024
+private const val ROOT_NEGATIVE_CACHE_TTL_MS = 30_000L
 
-data class ShellResult(val exitCode: Int, val stdout: String, val stderr: String) {
+data class ShellResult(val exitCode: Int, val stdout: String, val stderr: String, val truncated: Boolean = false) {
     val ok: Boolean get() = exitCode == 0
 }
 
@@ -61,7 +65,10 @@ class AdbManager(context: Context) : Closeable {
 
     @Volatile
     private var rootHost: String? = null
+    @Volatile private var rootCheckedAtMs = 0L
+    private val rootCacheLock = Any()
     private val rootProbeLock = Mutex()
+    private val connectionMutex = Mutex()
 
     /** Scrcpy startup/push operations must not be interrupted by health probes. */
     private val criticalDepth = AtomicInteger(0)
@@ -82,22 +89,25 @@ class AdbManager(context: Context) : Closeable {
     private var monitorJob: Job? = null
 
     fun setHost(value: String) {
-        val next = sanitizeHost(value) ?: value.trim()
+        val next = sanitizeHost(value) ?: return
         if (host.value != next) {
             host.value = next
             resetRootCache()
         }
     }
 
-    suspend fun connect(host: String = this@AdbManager.host.value): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun connect(host: String = this@AdbManager.host.value): Result<Unit> =
+        connectionMutex.withLock { connectLocked(host) }
+
+    private suspend fun connectLocked(host: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = sanitizeHost(host) ?: throw IOException("Endereço ADB inválido: $host")
+            val target = sanitizeHost(host) ?: throw IOException(appContext.getString(R.string.adb_invalid_address, host))
             val (address, port) = splitHost(target)
             val connection = ensureManager()
             runCatching { connection.disconnect() }
             connection.setTimeout(15_000, TimeUnit.MILLISECONDS)
             if (!connection.connect(address, port)) {
-                throw IOException("Não foi possível conectar a $target")
+                throw IOException(appContext.getString(R.string.adb_connect_failed, target))
             }
             this@AdbManager.host.value = target
             resetRootCache()
@@ -109,15 +119,18 @@ class AdbManager(context: Context) : Closeable {
         }
     }
 
-    suspend fun pair(pairHost: String, code: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun pair(pairHost: String, code: String): Result<Unit> =
+        connectionMutex.withLock { pairLocked(pairHost, code) }
+
+    private suspend fun pairLocked(pairHost: String, code: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val (address, port) = splitHost(pairHost.trim())
-            if (address.isBlank()) throw IOException("Host de pareamento inválido")
+            if (address.isBlank()) throw IOException(appContext.getString(R.string.adb_invalid_pair_host))
             val cleanedCode = code.trim()
-            if (cleanedCode.isEmpty()) throw IOException("Código de pareamento vazio")
+            if (cleanedCode.isEmpty()) throw IOException(appContext.getString(R.string.adb_empty_pair_code))
             val connection = ensureManager()
             if (!connection.pair(address, port, cleanedCode)) {
-                throw IOException("Falha no pareamento com $pairHost")
+                throw IOException(appContext.getString(R.string.adb_pair_failed, pairHost))
             }
         }.onFailure { error ->
             if (error is CancellationException) throw error
@@ -125,14 +138,17 @@ class AdbManager(context: Context) : Closeable {
     }
 
     suspend fun reconnect(): Result<Unit> = withContext(Dispatchers.IO) {
-        manager?.let { runCatching { it.disconnect() } }
-        setOnline(false)
-        connect(host.value)
+        connectionMutex.withLock {
+            manager?.let { runCatching { it.disconnect() } }
+            setOnline(false)
+            connectLocked(host.value)
+        }
     }
 
     fun startMonitor(
         scope: CoroutineScope,
         controlAlive: () -> Boolean = { false },
+        isForeground: () -> Boolean = { true },
         onStatus: ((Boolean) -> Unit)? = null,
         onOnlineChange: ((Boolean) -> Unit)? = null,
     ) {
@@ -142,12 +158,15 @@ class AdbManager(context: Context) : Closeable {
         var lastReconnect = 0L
         var lastWatchdog = 0L
         var wasCritical = false
-        monitorJob = scope.launch {
+        var pingFailures = 0
+        var watchdogFailures = 0
+        monitorJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val connected = online.value && manager?.isConnected == true
                 val critical = criticalDepth.get() > 0
                 val controlLive = runCatching { controlAlive() }.getOrDefault(false)
+                val foreground = runCatching { isForeground() }.getOrDefault(true)
                 if (wasCritical && !critical) {
                     // Give the freshly started session a grace period instead of
                     // firing both probes back-to-back in the next iteration.
@@ -157,24 +176,31 @@ class AdbManager(context: Context) : Closeable {
                 wasCritical = critical
                 if (!connected && online.value && !critical) setOnline(false)
 
-                if (connected && !critical && !controlLive && now - lastPing >= 3_000L) {
+                if (foreground && connected && !critical && !controlLive && now - lastPing >= 3_000L) {
                     lastPing = now
                     val probe = shell("echo ok", 8_000)
                     val stillCritical = criticalDepth.get() > 0 ||
                         runCatching { controlAlive() }.getOrDefault(false)
                     if (!stillCritical && (!probe.ok || !probe.stdout.contains("ok"))) {
-                        manager?.let { runCatching { it.disconnect() } }
-                        setOnline(false)
+                        // One slow probe on a busy device is not a dead link.
+                        pingFailures++
+                        if (pingFailures >= 2) {
+                            pingFailures = 0
+                            manager?.let { runCatching { it.disconnect() } }
+                            setOnline(false)
+                        }
+                    } else {
+                        pingFailures = 0
                     }
                 }
-                if (criticalDepth.get() == 0 && !online.value && host.value.isNotBlank() &&
+                if (foreground && criticalDepth.get() == 0 && !online.value && host.value.isNotBlank() &&
                     !runCatching { controlAlive() }.getOrDefault(false) &&
                     now - lastReconnect >= 10_000L
                 ) {
                     lastReconnect = now
                     reconnect()
                 }
-                if (online.value && criticalDepth.get() == 0 &&
+                if (foreground && online.value && criticalDepth.get() == 0 &&
                     !runCatching { controlAlive() }.getOrDefault(false) &&
                     now - lastWatchdog >= 20_000L
                 ) {
@@ -183,8 +209,14 @@ class AdbManager(context: Context) : Closeable {
                     val stillCritical = criticalDepth.get() > 0 ||
                         runCatching { controlAlive() }.getOrDefault(false)
                     if (!stillCritical && (!probe.ok || !probe.stdout.contains("watchdog"))) {
-                        manager?.let { runCatching { it.disconnect() } }
-                        setOnline(false)
+                        watchdogFailures++
+                        if (watchdogFailures >= 2) {
+                            watchdogFailures = 0
+                            manager?.let { runCatching { it.disconnect() } }
+                            setOnline(false)
+                        }
+                    } else {
+                        watchdogFailures = 0
                     }
                 }
                 if (lastEmitted != online.value) {
@@ -209,12 +241,15 @@ class AdbManager(context: Context) : Closeable {
      */
     suspend fun openStream(destination: String): AdbStream = withContext(Dispatchers.IO) {
         val connection = manager
-            ?: throw IOException("Cliente ADB não inicializado")
-        if (!connection.isConnected) throw IOException("ADB desconectado")
+            ?: throw IOException(appContext.getString(R.string.adb_client_not_initialized))
+        if (!connection.isConnected) throw IOException(appContext.getString(R.string.adb_disconnected))
         val deferred = CompletableDeferred<AdbStream>()
         val opener = Thread({
             try {
-                deferred.complete(connection.openStream(destination))
+                val stream = connection.openStream(destination)
+                // A5: if the awaiter already timed out, nobody else owns
+                // this late stream — close it instead of leaking it.
+                if (!deferred.complete(stream)) closeQuietly(stream)
             } catch (error: Throwable) {
                 deferred.completeExceptionally(error)
             }
@@ -224,7 +259,7 @@ class AdbManager(context: Context) : Closeable {
             withTimeout(ADB_OPEN_TIMEOUT_MS) { deferred.await() }
         } catch (error: TimeoutCancellationException) {
             opener.interrupt()
-            throw IOException("tempo esgotado ao abrir stream ADB: $destination")
+            throw IOException(appContext.getString(R.string.adb_stream_timeout, destination))
         } catch (error: CancellationException) {
             opener.interrupt()
             throw error
@@ -238,15 +273,15 @@ class AdbManager(context: Context) : Closeable {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                return@withContext ShellResult(1, "", error.message ?: "ADB indisponível")
+                return@withContext ShellResult(1, "", error.message ?: appContext.getString(R.string.adb_unavailable))
             }
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
             val expired = AtomicBoolean(false)
+            val truncated = AtomicBoolean(false)
             // Detached from the caller's job: an outer timeout must not cancel the
             // watchdog that unblocks a stream.read() stuck in Object.wait().
-            val watchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val watchdog = watchdogScope.launch {
+            val watchdog = closeScope.launch {
                 delay(timeoutMs.coerceAtLeast(1L))
                 expired.set(true)
                 closeQuietly(stream)
@@ -256,6 +291,10 @@ class AdbManager(context: Context) : Closeable {
                 while (true) {
                     val count = stream.read(buffer, 0, buffer.size)
                     if (count <= 0) break
+                    if (output.size() + count > MAX_SHELL_OUTPUT_BYTES) {
+                        truncated.set(true)
+                        break
+                    }
                     output.write(buffer, 0, count)
                 }
             } catch (error: CancellationException) {
@@ -269,17 +308,21 @@ class AdbManager(context: Context) : Closeable {
                 }
             } finally {
                 watchdog.cancel()
-                watchdogScope.cancel()
                 closeQuietly(stream)
             }
             val decoded = shellStripExitCode(output.toByteArray())
             val text = String(decoded.data, StandardCharsets.UTF_8)
             val stderr = when {
-                expired.get() -> "tempo esgotado ao executar comando"
+                expired.get() -> appContext.getString(R.string.adb_shell_timeout)
                 readFailure != null -> readFailure!!
                 else -> ""
             }
-            ShellResult(if (stderr.isEmpty()) decoded.exitCode else 1, text, stderr)
+            ShellResult(
+                if (stderr.isEmpty() && !truncated.get()) decoded.exitCode else 1,
+                text,
+                stderr,
+                truncated.get(),
+            )
         }
 
     suspend fun rootShell(command: String, timeoutMs: Long = 20_000): ShellResult {
@@ -297,8 +340,11 @@ class AdbManager(context: Context) : Closeable {
                 if (!first.ok && looksLikeCliError) {
                     val second = shell("su 0 sh -c ${shellQuote(command)}", timeoutMs)
                     if (second.ok) {
-                        rootStatus = RootStatus(true, "su0", "su 0 sh -c (uid=0)")
-                        rootHost = host.value
+                        setRootCache(
+                            RootStatus(true, "su0", "su 0 sh -c (uid=0)"),
+                            host.value,
+                            SystemClock.elapsedRealtime(),
+                        )
                     }
                     second
                 } else first
@@ -313,6 +359,14 @@ class AdbManager(context: Context) : Closeable {
         if (rootHost != host.value || cached.available == null) {
             return RootStatus(null, null, cached.detail)
         }
+        // Negative results expire so a root granted later is detected
+        // without waiting for a host change; positives stay per host.
+        if (cached.available == false &&
+            SystemClock.elapsedRealtime() - rootCheckedAtMs < ROOT_NEGATIVE_CACHE_TTL_MS
+        ) {
+            return cached
+        }
+        if (cached.available == false) return RootStatus(null, null, cached.detail)
         return cached
     }
 
@@ -328,7 +382,7 @@ class AdbManager(context: Context) : Closeable {
             }
             val probeHost = host.value
             var mode: String? = null
-            var detail = "acesso root indisponível"
+            var detail = appContext.getString(R.string.root_access_unavailable)
 
             val direct = shell("id -u 2>/dev/null || id", 5_000)
             val directOut = direct.stdout.trim()
@@ -353,21 +407,20 @@ class AdbManager(context: Context) : Closeable {
                             .ifEmpty { direct.stderr.trim() }
                             .lowercase(Locale.ROOT)
                         detail = when {
-                            raw.contains("tempo esgotado") -> "tempo esgotado ao verificar root"
+                            (raw.contains("tempo esgotado") || raw.contains("timed out")) -> appContext.getString(R.string.root_check_timeout)
                             raw.contains("denied") || raw.contains("permission") || raw.contains("refused") ->
-                                "root negado (autorize no Magisk/KernelSU)"
+                                appContext.getString(R.string.root_denied)
                             raw.contains("not found") || raw.contains("inaccessible") || raw.contains("no such") ->
-                                "binário su não encontrado (sem root)"
+                                appContext.getString(R.string.root_su_missing)
                             raw.isNotEmpty() -> trunc(raw, 70)
-                            else -> "sem acesso root (uid != 0)"
+                            else -> appContext.getString(R.string.root_uid_not_zero)
                         }
                     }
                 }
             }
 
             val result = RootStatus(mode != null, mode, detail)
-            rootStatus = result
-            rootHost = probeHost
+            setRootCache(result, probeHost, SystemClock.elapsedRealtime())
             result
         }
     }
@@ -377,13 +430,6 @@ class AdbManager(context: Context) : Closeable {
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
     }
-
-    suspend fun pushBytes(bytes: ByteArray, remotePath: String, mode: Int = 0b110100100): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                AdbSync.push(this@AdbManager, requireAbsoluteRemote(remotePath), mode, bytes)
-            }.onFailure { if (it is CancellationException) throw it }
-        }
 
     /**
      * Binary push without the ADB `sync:` service. The JAR is written through a
@@ -431,7 +477,7 @@ class AdbManager(context: Context) : Closeable {
                         8_000L,
                     )
                     if (!move.ok) {
-                        throw IOException("falha ao finalizar envio: ${move.stderr.ifBlank { move.stdout }}")
+                        throw IOException(appContext.getString(R.string.adb_push_finalize_failed, move.stderr.ifBlank { move.stdout }))
                     }
                 } finally {
                     done.set(true)
@@ -443,27 +489,26 @@ class AdbManager(context: Context) : Closeable {
             }.onFailure { if (it is CancellationException) throw it }
         }
 
-    suspend fun pushLocalFile(local: File, remotePath: String): Result<Unit> =
+    suspend fun pushLocalFile(
+        local: File,
+        remotePath: String,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (!local.isFile) throw IOException("Arquivo local não encontrado: ${local.path}")
-                AdbSync.push(this@AdbManager, requireAbsoluteRemote(remotePath), 0b110100100, local.readBytes())
+                if (!local.isFile) throw IOException(appContext.getString(R.string.adb_local_file_missing, local.path))
+                AdbSync.pushFile(this@AdbManager, requireAbsoluteRemote(remotePath), 0b110100100, local, onProgress)
             }.onFailure { if (it is CancellationException) throw it }
         }
 
-    suspend fun pullRemoteFile(remotePath: String, local: File): Result<Unit> =
+    suspend fun pullRemoteFile(
+        remotePath: String,
+        local: File,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                AdbSync.pull(this@AdbManager, requireAbsoluteRemote(remotePath), local)
-            }.onFailure { if (it is CancellationException) throw it }
-        }
-
-    suspend fun listRemoteDir(path: String): Result<List<FileEntry>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val normalized = normalizeRemote(path)
-                    ?: throw IOException("Caminho remoto inválido: $path")
-                AdbSync.list(this@AdbManager, normalized)
+                AdbSync.pull(this@AdbManager, requireAbsoluteRemote(remotePath), local, onProgress)
             }.onFailure { if (it is CancellationException) throw it }
         }
 
@@ -491,20 +536,30 @@ class AdbManager(context: Context) : Closeable {
     }
 
     private fun setOnline(value: Boolean) {
-        if (!value) resetRootCache()
         if (online.value != value) online.value = value
     }
 
     private fun resetRootCache() {
-        rootStatus = RootStatus()
-        rootHost = null
+        synchronized(rootCacheLock) {
+            rootStatus = RootStatus()
+            rootHost = null
+        }
+    }
+
+    /** Keeps status/host/timestamp consistent no matter which thread updates them. */
+    private fun setRootCache(status: RootStatus, probeHost: String, checkedAtMs: Long) {
+        synchronized(rootCacheLock) {
+            rootStatus = status
+            rootHost = probeHost
+            rootCheckedAtMs = checkedAtMs
+        }
     }
 
     private fun requireAbsoluteRemote(path: String): String {
         val trimmed = path.trim()
-        if (!trimmed.startsWith("/")) throw IOException("Caminho remoto inválido: $path")
+        if (!trimmed.startsWith("/")) throw IOException(appContext.getString(R.string.adb_invalid_remote_path, path))
         val parts = trimmed.split("/").filter { it.isNotEmpty() && it != "." }
-        if (parts.any { it == ".." }) throw IOException("Caminho remoto inválido: $path")
+        if (parts.any { it == ".." }) throw IOException(appContext.getString(R.string.adb_invalid_remote_path, path))
         return "/" + parts.joinToString("/")
     }
 

@@ -1,6 +1,11 @@
-package com.radba.remoto.ui
+﻿package com.radba.remoto.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -11,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import android.provider.Settings
@@ -35,15 +43,6 @@ import androidx.compose.ui.unit.dp
 import com.radba.remoto.R
 import kotlinx.coroutines.delay
 
-/** Fundo fixo da splash: sempre escuro, independente do tema. */
-private val SplashBg = Color(0xFF0B1220)
-
-/**
- * Splash de abertura: logo em escala/alfa, nome em fade+deslize e barra de
- * progresso; após 1300 ms chama [onFinished]. Com reduced motion
- * (escala de duração do sistema zerada) começa já no estado final visível e
- * termina sem atraso, sem animar a partir de valores ocultos.
- */
 @Composable
 fun SplashScreen(onFinished: () -> Unit) {
     val context = LocalContext.current
@@ -54,62 +53,79 @@ fun SplashScreen(onFinished: () -> Unit) {
 
     LaunchedEffect(Unit) {
         show = true
-        delay(if (reduceMotion) 0L else 1300L)
+        delay(if (reduceMotion) 0L else 900L)
         onFinished()
     }
 
     val logoScale by animateFloatAsState(
-        if (show) 1f else 0.6f,
-        spring(dampingRatio = 0.55f, stiffness = 220f),
+        if (show) 1f else 0.72f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 260f),
+        label = "logoScale",
     )
-    val logoAlpha by animateFloatAsState(
-        if (show) 1f else 0f,
-        tween(350),
+    val logoAlpha by animateFloatAsState(if (show) 1f else 0f, tween(280), label = "logoAlpha")
+    val nameAlpha by animateFloatAsState(if (show) 1f else 0f, tween(420, delayMillis = 120), label = "nameAlpha")
+    val progress by animateFloatAsState(if (show) 1f else 0f, tween(750, delayMillis = 80), label = "progress")
+    val spin = rememberInfiniteTransition(label = "spin")
+    val angle by spin.animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "angle",
     )
-    val nameAlpha by animateFloatAsState(
-        if (show) 1f else 0f,
-        tween(500, delayMillis = 180),
-    )
-    val progress by animateFloatAsState(
-        if (show) 1f else 0f,
-        tween(1050, delayMillis = 150),
-    )
+
+    val bg = MaterialTheme.colorScheme.background
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondaryContainer
+    val onBg = MaterialTheme.colorScheme.onBackground
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SplashBg),
+            .background(Brush.verticalGradient(listOf(bg, MaterialTheme.colorScheme.surfaceContainerLow))),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                painter = painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = null,
-                modifier = Modifier
-                    .graphicsLayer {
-                        val s = logoScale
-                        scaleX = s
-                        scaleY = s
-                        alpha = logoAlpha
-                    }
-                    .size(132.dp),
-            )
+            Box(contentAlignment = Alignment.Center) {
+                if (!reduceMotion) {
+                    Box(
+                        Modifier
+                            .size(148.dp)
+                            .graphicsLayer { rotationZ = angle }
+                            .clip(CircleShape)
+                            .background(Brush.sweepGradient(listOf(primary.copy(alpha = 0.0f), primary.copy(alpha = 0.55f), secondary.copy(alpha = 0.2f), primary.copy(alpha = 0.0f))))
+                    )
+                }
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, tonalElevation = 6.dp, shadowElevation = 8.dp) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .size(112.dp)
+                            .graphicsLayer {
+                                scaleX = logoScale
+                                scaleY = logoScale
+                                alpha = logoAlpha
+                            },
+                    )
+                }
+            }
+            Spacer(Modifier.height(20.dp))
             Text(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.displaySmall,
-                color = Color(0xFFF2F7FF),
+                color = onBg,
                 modifier = Modifier.graphicsLayer {
                     alpha = nameAlpha
-                    translationY = (1f - nameAlpha) * 28.dp.toPx()
+                    translationY = (1f - nameAlpha) * 24.dp.toPx()
                 },
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
             Box(
                 modifier = Modifier
-                    .width(120.dp)
-                    .height(3.dp)
+                    .width(140.dp)
+                    .height(6.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.15f)),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 Box(
                     modifier = Modifier
@@ -119,7 +135,7 @@ fun SplashScreen(onFinished: () -> Unit) {
                         }
                         .fillMaxSize()
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF5EA9FF)),
+                        .background(Brush.horizontalGradient(listOf(primary, MaterialTheme.colorScheme.tertiary))),
                 )
             }
         }

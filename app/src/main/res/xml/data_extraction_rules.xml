@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="private.key" />
+        <exclude domain="file" path="private.key.tmp" />
+        <exclude domain="file" path="cert.pem" />
+        <exclude domain="file" path="cert.pem.tmp" />
+        <exclude domain="file" path="app_icons" />
+        <exclude domain="file" path="app_labels.properties" />
+    </cloud-backup>
+    <!-- Device-to-device transfer must exclude the same secrets: when this
+         section is absent Android transfers the whole app data. -->
+    <device-transfer>
+        <exclude domain="file" path="private.key" />
+        <exclude domain="file" path="private.key.tmp" />
+        <exclude domain="file" path="cert.pem" />
+        <exclude domain="file" path="cert.pem.tmp" />
+        <exclude domain="file" path="app_icons" />
+        <exclude domain="file" path="app_labels.properties" />
+    </device-transfer>
+</data-extraction-rules>

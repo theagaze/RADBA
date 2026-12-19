@@ -1,5 +1,7 @@
 package com.radba.remoto.adb
 
+import com.radba.remoto.R
+import com.radba.remoto.util.AppStrings
 import com.radba.remoto.data.FileEntry
 import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.CancellationException
@@ -7,7 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -18,8 +22,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
-private const val SYNC_TIMEOUT_MS = 60_000L
+private const val SYNC_IDLE_TIMEOUT_MS = 60_000L
+private const val MAX_STREAM_BYTES = 32 * 1024 * 1024
+private val syncWatchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private const val MAX_SYNC_PAYLOAD = 64 * 1024
 private const val MAX_RESPONSE_PAYLOAD = 32 * 1024 * 1024
 
@@ -31,106 +38,164 @@ internal object AdbSync {
         sendRequest(stream, "STAT", path.toByteArray(StandardCharsets.UTF_8))
         val header = readPacketHeader(stream) ?: return@withSyncStream null
         if (header.id != "STAT") return@withSyncStream null
-        val fields = readExact(stream, 12) ?: return@withSyncStream null
+        // The 8-byte header already carried id + mode; STAT then sends size + mtime.
+        val fields = readExact(stream, 8) ?: return@withSyncStream null
         val buffer = ByteBuffer.wrap(fields).order(ByteOrder.LITTLE_ENDIAN)
         SyncStat(
-            mode = buffer.int.toUnsignedLong(),
+            mode = header.value.toLong() and 0xFFFFFFFFL,
             size = buffer.int.toUnsignedLong(),
             mtime = buffer.int.toUnsignedLong(),
         )
     }
 
-    suspend fun push(adb: AdbManager, path: String, mode: Int, bytes: ByteArray) =
-        withSyncStream(adb) { stream ->
+    /** Streaming file push: never holds the whole file in memory. */
+    suspend fun pushFile(
+        adb: AdbManager,
+        path: String,
+        mode: Int,
+        file: File,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ) {
+        val activity = AtomicLong(System.currentTimeMillis())
+        withSyncStream(adb, activity) { stream ->
             val spec = "$path,$mode".toByteArray(StandardCharsets.UTF_8)
             sendRequest(stream, "SEND", spec)
-
-            var offset = 0
-            while (offset < bytes.size) {
-                val length = minOf(MAX_SYNC_PAYLOAD, bytes.size - offset)
-                sendRequest(stream, "DATA", bytes.copyOfRange(offset, offset + length))
-                offset += length
+            val header = ByteArray(8)
+            System.arraycopy("DATA".toByteArray(StandardCharsets.US_ASCII), 0, header, 0, 4)
+            val buffer = ByteArray(MAX_SYNC_PAYLOAD)
+            var total = 0L
+            file.inputStream().use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    writeLe32(header, 4, read)
+                    stream.write(header, 0, header.size)
+                    stream.write(buffer, 0, read)
+                    stream.flush()
+                    total += read
+                    activity.set(System.currentTimeMillis())
+                    onProgress?.invoke(total, file.length())
+                }
             }
-
-            val done = ByteArray(8)
-            System.arraycopy("DONE".toByteArray(StandardCharsets.US_ASCII), 0, done, 0, 4)
-            writeLe32(done, 4, (System.currentTimeMillis() / 1000L).toInt())
-            stream.write(done, 0, done.size)
-            stream.flush()
-
-            val header = readPacketHeader(stream)
-                ?: throw IOException("sem resposta do ADB ao enviar $path")
-            when (header.id) {
-                "OKAY" -> Unit
-                "FAIL" -> throw IOException(readFailure(stream, header.value, "falha ao enviar $path"))
-                else -> throw IOException("resposta inesperada do ADB: ${header.id}")
-            }
+            finishSend(stream, path)
         }
+    }
 
-    suspend fun pull(adb: AdbManager, path: String, local: File) = withSyncStream(adb) { stream ->
-        val parent = local.parentFile
+    private fun finishSend(stream: AdbStream, path: String) {
+        val done = ByteArray(8)
+        System.arraycopy("DONE".toByteArray(StandardCharsets.US_ASCII), 0, done, 0, 4)
+        writeLe32(done, 4, (System.currentTimeMillis() / 1000L).toInt())
+        stream.write(done, 0, done.size)
+        stream.flush()
+        val header = readPacketHeader(stream)
+            ?: throw IOException(AppStrings.get(R.string.sync_no_response_push, path))
+        when (header.id) {
+            "OKAY" -> Unit
+            "FAIL" -> throw IOException(readFailure(stream, header.value, AppStrings.get(R.string.sync_push_failed, path)))
+            else -> throw IOException(AppStrings.get(R.string.sync_unexpected_response, header.id))
+        }
+    }
+
+    suspend fun pull(
+        adb: AdbManager,
+        path: String,
+        local: File,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ) {
+        val activity = AtomicLong(System.currentTimeMillis())
+        withSyncStream(adb, activity) { stream ->
+        val parent = local.absoluteFile.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw IOException("não foi possível criar ${parent.absolutePath}")
+            throw IOException(AppStrings.get(R.string.sync_create_dir_failed, parent.absolutePath))
         }
+        // Write to a sibling temp file and only replace the destination on success,
+        // so a dropped stream never truncates the previous local copy.
+        val tmp = File(parent, local.name + ".part")
         // Stream DATA packets straight to disk: buffering a whole remote file
         // in memory can exhaust the heap on large videos or logs.
-        FileOutputStream(local).use { output ->
+        var totalReceived = 0L
+        try {
+        FileOutputStream(tmp).use { output ->
             sendRequest(stream, "RECV", path.toByteArray(StandardCharsets.UTF_8))
             var done = false
             while (!done) {
+                currentCoroutineContext().ensureActive()
                 val header = readPacketHeader(stream)
-                    ?: throw IOException("sem resposta do ADB ao ler $path")
+                    ?: throw IOException(AppStrings.get(R.string.sync_no_response_read, path))
                 when (header.id) {
                     "DATA" -> {
                         if (header.value < 0 || header.value > MAX_SYNC_PAYLOAD) {
-                            throw IOException("tamanho inválido ao ler $path")
+                            throw IOException(AppStrings.get(R.string.sync_invalid_size, path))
                         }
                         val payload = readExact(stream, header.value)
-                            ?: throw IOException("dados truncados ao ler $path")
+                            ?: throw IOException(AppStrings.get(R.string.sync_truncated, path))
                         output.write(payload)
+                        totalReceived += payload.size
+                        activity.set(System.currentTimeMillis())
+                        onProgress?.invoke(totalReceived, -1L)
                     }
                     "DONE" -> done = true
-                    "FAIL" -> throw IOException(readFailure(stream, header.value, "falha ao ler $path"))
-                    else -> throw IOException("resposta inesperada do ADB: ${header.id}")
+                    "FAIL" -> throw IOException(readFailure(stream, header.value, AppStrings.get(R.string.sync_read_failed, path)))
+                    else -> throw IOException(AppStrings.get(R.string.sync_unexpected_response, header.id))
                 }
             }
             output.flush()
         }
+        if (!tmp.renameTo(local)) {
+            tmp.copyTo(local, overwrite = true)
+            tmp.delete()
+        }
+        } catch (error: Throwable) {
+            runCatching { tmp.delete() }
+            throw error
+        }
+        }
     }
 
-    suspend fun list(adb: AdbManager, path: String): List<FileEntry> = withSyncStream(adb) { stream ->
-        sendRequest(stream, "LIST", path.toByteArray(StandardCharsets.UTF_8))
-        val entries = mutableListOf<FileEntry>()
-        while (true) {
-            val header = readPacketHeader(stream) ?: break
-            when (header.id) {
-                "DENT" -> {
-                    val fields = readExact(stream, 12) ?: break
-                    val buffer = ByteBuffer.wrap(fields).order(ByteOrder.LITTLE_ENDIAN)
-                    val mode = buffer.int.toUnsignedLong()
-                    val size = buffer.int.toUnsignedLong()
-                    buffer.int // mtime
-                    val nameLength = header.value
-                    if (nameLength <= 0 || nameLength > MAX_RESPONSE_PAYLOAD) break
-                    val nameBytes = readExact(stream, nameLength) ?: break
-                    val name = String(nameBytes, StandardCharsets.UTF_8)
-                    if (name.isEmpty() || name == "." || name == ".." || name.contains('/')) continue
-                    val fullPath = if (path.endsWith("/")) "$path$name" else "$path/$name"
-                    entries.add(
-                        FileEntry(
-                            name = name,
-                            path = fullPath,
-                            isDir = (mode and 0xF000L) == 0x4000L,
-                            size = size,
-                        ),
-                    )
+    suspend fun list(adb: AdbManager, path: String): List<FileEntry> {
+        val activity = AtomicLong(System.currentTimeMillis())
+        return withSyncStream(adb, activity) { stream ->
+            sendRequest(stream, "LIST", path.toByteArray(StandardCharsets.UTF_8))
+            val entries = mutableListOf<FileEntry>()
+            var completed = false
+            while (!completed) {
+                val header = readPacketHeader(stream)
+                    ?: throw IOException(AppStrings.get(R.string.sync_no_response_read, path))
+                when (header.id) {
+                    "DENT" -> {
+                        val fields = readExact(stream, 12)
+                            ?: throw IOException(AppStrings.get(R.string.sync_truncated, path))
+                        val buffer = ByteBuffer.wrap(fields).order(ByteOrder.LITTLE_ENDIAN)
+                        val mode = buffer.int.toUnsignedLong()
+                        val size = buffer.int.toUnsignedLong()
+                        buffer.int // mtime
+                        val nameLength = header.value
+                        if (nameLength <= 0 || nameLength > MAX_RESPONSE_PAYLOAD) {
+                            throw IOException(AppStrings.get(R.string.sync_invalid_size, path))
+                        }
+                        val nameBytes = readExact(stream, nameLength)
+                            ?: throw IOException(AppStrings.get(R.string.sync_truncated, path))
+                        activity.set(System.currentTimeMillis())
+                        val name = String(nameBytes, StandardCharsets.UTF_8)
+                        if (name.isEmpty() || name == "." || name == ".." || name.contains('/')) continue
+                        val fullPath = if (path.endsWith("/")) "$path$name" else "$path/$name"
+                        entries.add(
+                            FileEntry(
+                                name = name,
+                                path = fullPath,
+                                isDir = (mode and 0xF000L) == 0x4000L,
+                                size = size,
+                            ),
+                        )
+                    }
+                    "DONE" -> completed = true
+                    "FAIL" -> throw IOException(readFailure(stream, header.value, AppStrings.get(R.string.sync_list_failed, path)))
+                    else -> throw IOException(AppStrings.get(R.string.sync_unexpected_response, header.id))
                 }
-                "DONE" -> break
-                "FAIL" -> throw IOException(readFailure(stream, header.value, "falha ao listar $path"))
-                else -> break
             }
+            entries
         }
-        entries
     }
 }
 
@@ -142,12 +207,13 @@ internal suspend fun readStreamToBytes(
 ): ByteArray? = withContext(Dispatchers.IO) {
     val stream = try {
         adb.openStream(destination)
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Exception) {
         return@withContext null
     }
     val expired = AtomicBoolean(false)
-    val watchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val watchdog = watchdogScope.launch {
+    val watchdog = syncWatchdogScope.launch {
         delay(timeoutMs.coerceAtLeast(1L))
         expired.set(true)
         closeQuietly(stream)
@@ -158,6 +224,7 @@ internal suspend fun readStreamToBytes(
         while (true) {
             val count = stream.read(buffer, 0, buffer.size)
             if (count <= 0) break
+            if (output.size() + count > MAX_STREAM_BYTES) return@withContext null
             output.write(buffer, 0, count)
         }
     } catch (error: CancellationException) {
@@ -166,7 +233,6 @@ internal suspend fun readStreamToBytes(
         // The daemon closes the stream at EOF or the watchdog cancels a slow read.
     } finally {
         watchdog.cancel()
-        watchdogScope.cancel()
         closeQuietly(stream)
     }
     if (expired.get()) null else output.toByteArray()
@@ -179,19 +245,24 @@ internal fun closeQuietly(stream: AdbStream?) {
 
 private suspend fun <T> withSyncStream(
     adb: AdbManager,
+    activity: AtomicLong? = null,
     block: suspend (AdbStream) -> T,
 ): T = withContext(Dispatchers.IO) {
     val stream = adb.openStream("sync:")
-    val watchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val watchdog = watchdogScope.launch {
-        delay(SYNC_TIMEOUT_MS)
-        closeQuietly(stream)
+    val lastActivity = activity ?: AtomicLong(System.currentTimeMillis())
+    val watchdog = syncWatchdogScope.launch {
+        while (true) {
+            delay(5_000L)
+            if (System.currentTimeMillis() - lastActivity.get() > SYNC_IDLE_TIMEOUT_MS) {
+                closeQuietly(stream)
+                break
+            }
+        }
     }
     try {
         block(stream)
     } finally {
         watchdog.cancel()
-        watchdogScope.cancel()
         closeQuietly(stream)
     }
 }

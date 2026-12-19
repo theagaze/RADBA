@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="private.key" />
+    <exclude domain="file" path="private.key.tmp" />
+    <exclude domain="file" path="cert.pem" />
+    <exclude domain="file" path="cert.pem.tmp" />
+    <exclude domain="file" path="app_icons" />
+    <exclude domain="file" path="app_labels.properties" />
+</full-backup-content>

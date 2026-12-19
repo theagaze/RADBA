@@ -15,6 +15,10 @@ object ApkMetaParser {
 
     private const val TYPE_REFERENCE = 1
     private const val TYPE_STRING = 3
+    private const val COLOR_ARGB8 = 28
+    private const val COLOR_RGB8 = 29
+    private const val COLOR_ARGB4 = 30
+    private const val COLOR_RGB4 = 31
 
     private const val ATTR_ICON = 0x01010002
     private const val ATTR_LABEL = 0x01010001
@@ -198,7 +202,7 @@ object ApkMetaParser {
                                     if (attr.valueType == TYPE_REFERENCE) {
                                         labelRes = attr.valueData
                                     } else if (attr.valueType == TYPE_STRING) {
-                                        stringAt(strings, attr.rawIndex)?.let { label = it }
+                                        stringAt(strings, attr.valueData)?.let { label = it }
                                     }
                                 }
                             }
@@ -212,7 +216,9 @@ object ApkMetaParser {
         return AxmlApp(iconRes, labelRes, label)
     }
 
-    fun parseForeground(adaptiveXml: ByteArray): Int? {
+    fun parseForeground(adaptiveXml: ByteArray): Int? = parseDrawable(adaptiveXml, "foreground")
+
+    fun parseDrawable(adaptiveXml: ByteArray, elementName: String): Int? {
         val buf = buffer(adaptiveXml)
         val limit = buf.limit().toLong()
         if (limit < 8) return null
@@ -227,7 +233,7 @@ object ApkMetaParser {
                 STRING_POOL -> strings = readStringPool(buf, pos.toInt(), chunk.end.toInt())
                 RESOURCE_MAP -> resourceIds = readResourceIds(buf, pos, chunk.end)
                 START_ELEMENT -> {
-                    if (fits(pos, 36, limit) && stringAt(strings, u32(buf, pos + 20) ?: -1) == "foreground") {
+                    if (fits(pos, 36, limit) && stringAt(strings, u32(buf, pos + 20) ?: -1) == elementName) {
                         val attrStart = u16(buf, pos + 24) ?: 0
                         val attrSize = u16(buf, pos + 26) ?: 0
                         val attrCount = u16(buf, pos + 28) ?: 0
@@ -257,16 +263,51 @@ object ApkMetaParser {
         return null
     }
 
+    data class AdaptiveIcon(val background: Int?, val foreground: Int?)
+
+    fun parseAdaptive(adaptiveXml: ByteArray): AdaptiveIcon =
+        AdaptiveIcon(parseDrawable(adaptiveXml, "background"), parseDrawable(adaptiveXml, "foreground"))
+
     fun parseArsc(arsc: ByteArray, targetIds: Set<Int>): Map<Int, List<String>> {
-        if (arsc.size < 12 || targetIds.isEmpty()) return emptyMap()
+        val walk = walkArsc(arsc, targetIds)
+        val result = LinkedHashMap<Int, List<String>>()
+        for ((resourceId, values) in walk.entries) {
+            val strings = values
+                .filter { it.first == TYPE_STRING }
+                .mapNotNull { stringAt(walk.strings, it.second) }
+            if (strings.isNotEmpty()) result[resourceId] = strings
+        }
+        return result
+    }
+
+    /** Color-typed entries (adaptive icon backgrounds are often a plain color). */
+    fun parseArscColors(arsc: ByteArray, targetIds: Set<Int>): Map<Int, Int> {
+        val walk = walkArsc(arsc, targetIds)
+        val result = LinkedHashMap<Int, Int>()
+        for ((resourceId, values) in walk.entries) {
+            val color = values.firstNotNullOfOrNull { (type, data) ->
+                if (type in COLOR_ARGB8..COLOR_RGB4) colorValue(type, data) else null
+            }
+            if (color != null) result[resourceId] = color
+        }
+        return result
+    }
+
+    private data class ArscWalk(
+        val strings: List<String>,
+        val entries: Map<Int, List<Pair<Int, Int>>>,
+    )
+
+    private fun walkArsc(arsc: ByteArray, targetIds: Set<Int>): ArscWalk {
+        if (arsc.size < 12 || targetIds.isEmpty()) return ArscWalk(emptyList(), emptyMap())
         val buf = buffer(arsc)
         val limit = buf.limit().toLong()
-        val headerSize = u16(buf, 2)?.toLong() ?: return emptyMap()
-        if (headerSize < 12 || headerSize > limit) return emptyMap()
+        val headerSize = u16(buf, 2)?.toLong() ?: return ArscWalk(emptyList(), emptyMap())
+        if (headerSize < 12 || headerSize > limit) return ArscWalk(emptyList(), emptyMap())
 
         var pos = headerSize
         var globalStrings = emptyList<String>()
-        val result = LinkedHashMap<Int, MutableList<String>>()
+        val result = LinkedHashMap<Int, MutableList<Pair<Int, Int>>>()
 
         while (fits(pos, 8, limit)) {
             val chunk = readChunk(buf, pos, limit) ?: break
@@ -311,11 +352,8 @@ object ApkMetaParser {
                                                 ) {
                                                     val valueType = u8(buf, valuePos + 3) ?: 0
                                                     val valueData = u32(buf, valuePos + 4) ?: 0
-                                                    if (valueType == TYPE_STRING) {
-                                                        stringAt(globalStrings, valueData)?.let { value ->
-                                                            result.getOrPut(resourceId) { ArrayList() }.add(value)
-                                                        }
-                                                    }
+                                                    result.getOrPut(resourceId) { ArrayList() }
+                                                        .add(valueType to valueData)
                                                 }
                                             }
                                         }
@@ -330,7 +368,26 @@ object ApkMetaParser {
             }
             pos = chunk.end
         }
-        return result.mapValues { it.value.toList() }
+        return ArscWalk(globalStrings, result.mapValues { it.value.toList() })
+    }
+
+    private fun colorValue(type: Int, data: Int): Int = when (type) {
+        COLOR_ARGB8 -> data
+        COLOR_RGB8 -> (0xFF shl 24) or (data and 0x00FFFFFF)
+        COLOR_ARGB4 -> {
+            val a = (data ushr 12) and 0xF
+            val r = (data ushr 8) and 0xF
+            val g = (data ushr 4) and 0xF
+            val b = data and 0xF
+            ((a * 17) shl 24) or ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+        }
+        COLOR_RGB4 -> {
+            val r = (data ushr 8) and 0xF
+            val g = (data ushr 4) and 0xF
+            val b = data and 0xF
+            ((0xFF) shl 24) or ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+        }
+        else -> data
     }
 
     fun isImage(bytes: ByteArray): Boolean {

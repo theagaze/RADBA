@@ -1,12 +1,15 @@
-package com.radba.remoto
+﻿package com.radba.remoto
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.radba.remoto.ui.MainScreen
@@ -24,7 +27,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            RadbaTheme {
+            val state by viewModel.uiState.collectAsState()
+            // Only the theme inputs should invalidate this composition: the rest
+            // of UiState (apps, bitmaps, stats) changes constantly.
+            val prefs by remember { derivedStateOf { state.prefs } }
+            RadbaTheme(prefs = prefs, onSeedResolved = { viewModel.setThemeSeed(it) }) {
                 var entered by rememberSaveable { mutableStateOf(false) }
                 if (!entered) {
                     SplashScreen(onFinished = { entered = true })
